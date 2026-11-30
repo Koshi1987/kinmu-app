@@ -3548,7 +3548,7 @@ async function loadMonthly() {
     }
 
     const fmt = t => new Date(t).toLocaleTimeString('ja-JP', {hour:'2-digit', minute:'2-digit'})
-    let rows = '', totalMins = 0, totalOt = 0, holidayWorkTotal = 0, daikyuTotal = 0
+    let rows = '', totalMins = 0, totalOt = 0, holidayWorkTotal = 0, daikyuTotal = 0, totalNakMins = 0
 
     // 日付リスト：選択月11日〜月末、翌月1日〜10日
     const dates = []
@@ -3589,6 +3589,7 @@ async function loadMonthly() {
         else totalOt += dayOt              // 平日残業は合計に直接
         daikyuTotal += daikyuMins
         totalMins += dayTotal
+        if (!holidayWork) totalNakMins += nakMins   // 月の中抜け合計（控除前後を合計行に表示するため）
         if (!ci && !co && !leaveLabel && !nakLabel && !daikyu) continue
         const weekend = dow === 0 || dow === 6
         const badges = [
@@ -3619,7 +3620,12 @@ async function loadMonthly() {
     if (!rows) rows = '<tr><td colspan="9" style="text-align:center;color:#9ca3af">記録がありません</td></tr>'
     const daikyuNote = (holidayWorkTotal > 0 || daikyuTotal > 0)
         ? `<tr><td colspan="9" style="font-size:11px;color:#0369a1;background:#f0f9ff;padding:5px 10px">休日出勤 計${toHHMM(holidayWorkTotal)} ／ 代休 計${toHHMM(daikyuTotal)} ／ 残業に計上した休日出勤分 ${toHHMM(holidayOt)}（代休残高 ${toHHMM(Math.max(0,holidayWorkTotal-daikyuTotal))}）</td></tr>` : ''
-    rows += daikyuNote + `<tr class="total-row"><td>合計</td><td>-</td><td>-</td><td>-</td><td>-</td><td>${toHHMM(totalMins)}</td><td style="color:#b91c1c">${totalOt > 0 ? toHHMM(totalOt) : '-'}</td><td></td><td></td></tr>`
+    const grossMins = totalMins + totalNakMins
+    const workCell = totalNakMins > 0
+        ? `<div style="font-size:11px;color:#6b7280">合計 ${toHHMM(grossMins)}</div><div style="font-size:11px;color:#9a3412">中抜け −${toHHMM(totalNakMins)}</div><div style="font-weight:700;border-top:1px solid #d1d5db">差引 ${toHHMM(totalMins)}</div>`
+        : toHHMM(totalMins)
+    const nakTotalCell = totalNakMins > 0 ? `<span style="color:#9a3412;font-weight:600">−${toHHMM(totalNakMins)}</span>` : ''
+    rows += daikyuNote + `<tr class="total-row"><td>合計</td><td>-</td><td>-</td><td>-</td><td>-</td><td>${workCell}</td><td style="color:#b91c1c">${totalOt > 0 ? toHHMM(totalOt) : '-'}</td><td></td><td>${nakTotalCell}</td></tr>`
     document.getElementById('monthly-tbl').innerHTML =
         `<table><thead><tr><th>日付</th><th>出勤</th><th>休憩イン</th><th>休憩アウト</th><th>退勤</th><th>勤務時間</th><th style="color:#b91c1c">残業</th><th style="color:#9d174d">有給</th><th style="color:#9a3412">中抜け</th></tr></thead><tbody>${rows}</tbody></table>`
         + buildMonthlyCarTable(carRecords)
@@ -3659,7 +3665,7 @@ async function buildEmpMonthlyHTML(emp, month) {
     for (let d = 11; d <= lastDayOfMonth; d++) dates.push(`${month}-${String(d).padStart(2,'0')}`)
     for (let d = 1; d <= 10; d++) dates.push(`${nextYear}-${nextMon}-${String(d).padStart(2,'0')}`)
 
-    let rows = '', totalMins = 0, totalOt = 0, holidayWorkTotal = 0, daikyuTotal = 0
+    let rows = '', totalMins = 0, totalOt = 0, holidayWorkTotal = 0, daikyuTotal = 0, totalNakMins = 0
     for (const ds of dates) {
         const dateObj = new Date(ds)
         const dow = dateObj.getDay()
@@ -3687,6 +3693,7 @@ async function buildEmpMonthlyHTML(emp, month) {
         if (holidayWork) holidayWorkTotal += workedMins; else totalOt += dayOt
         daikyuTotal += daikyuMins
         totalMins += dayTotal
+        if (!holidayWork) totalNakMins += nakMins   // 月の中抜け合計（控除前後を合計行に表示するため）
         if (!ci && !co && !leaveLabel && !nakLabel && !daikyu) continue
         const weekend = dow === 0 || dow === 6
         const badges = [
@@ -3702,7 +3709,12 @@ async function buildEmpMonthlyHTML(emp, month) {
     if (!rows) rows = '<tr><td colspan="9" style="text-align:center;color:#9ca3af">記録がありません</td></tr>'
     if (holidayWorkTotal > 0 || daikyuTotal > 0)
         rows += `<tr><td colspan="9" style="font-size:10px;color:#0369a1;background:#f0f9ff;padding:4px 8px">休日出勤 計${toHHMM(holidayWorkTotal)} ／ 代休 計${toHHMM(daikyuTotal)}（代休残高 ${toHHMM(Math.max(0,holidayWorkTotal-daikyuTotal))}）</td></tr>`
-    rows += `<tr class="total-row"><td>合計</td><td>-</td><td>-</td><td>-</td><td>-</td><td>${toHHMM(totalMins)}</td><td style="color:#b91c1c">${totalOt > 0 ? toHHMM(totalOt) : '-'}</td><td></td><td></td></tr>`
+    const grossMins2 = totalMins + totalNakMins
+    const workCell2 = totalNakMins > 0
+        ? `<div style="font-size:10px;color:#6b7280">合計 ${toHHMM(grossMins2)}</div><div style="font-size:10px;color:#9a3412">中抜け −${toHHMM(totalNakMins)}</div><div style="font-weight:700;border-top:1px solid #d1d5db">差引 ${toHHMM(totalMins)}</div>`
+        : toHHMM(totalMins)
+    const nakTotalCell2 = totalNakMins > 0 ? `<span style="color:#9a3412;font-weight:600">−${toHHMM(totalNakMins)}</span>` : ''
+    rows += `<tr class="total-row"><td>合計</td><td>-</td><td>-</td><td>-</td><td>-</td><td>${workCell2}</td><td style="color:#b91c1c">${totalOt > 0 ? toHHMM(totalOt) : '-'}</td><td></td><td>${nakTotalCell2}</td></tr>`
 
     // page-break-inside:avoid → 1人が2ページに割れない。短い人は自動で同じページに詰まる
     return `<div class="emp-section" style="page-break-inside:avoid;break-inside:avoid;padding:0 0 10px;margin-bottom:14px;border-bottom:1px dashed #ccc">
