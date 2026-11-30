@@ -1192,6 +1192,8 @@ async function loadShiftsMonthly() {
                     const hasCO = recs.some(r => r.type === 'clock_out')
                     if (hasCO && ds <= today) {
                         // 実績あり → タイムカードから計算（中抜け差し引き）
+                        //   ★これは個人別の月勤務時間（給与用）。中抜けは有休未使用なら必ず控除する（＝減給）。
+                        //   常勤の中抜けを「いる時間」に入れるのは加算の常勤換算（監査パネル）だけ。こちらには入れない。
                         const { regular, overtime } = calcActualDayHours(recs, nakMap[key] || 0, st, emp.name)
                         // AM有休・PM有休・時間有給は「実働＋有休 ≦ 8h」まで。超える分は加算しない
                         const leaveH = Math.min(leaveHrsMap[key] || 0, Math.max(0, 8 - regular))
@@ -1965,7 +1967,9 @@ async function loadAuditShifts() {
             let regular = 0
             if (recs) {
                 const p = planShiftOf(emp, dow, ds, overrideMap)
-                regular = calcActualDayHours(recs, nakMinsByKey[`${emp.id}_${ds}`] || 0, p, emp.name).regular
+                // 常勤は中抜け（短時間の抜け）を勤務時間から控除しない（所長確認：常勤は月単位の契約時間で常勤換算するため）
+                const nak = empTypeOf(emp.name) === '常勤' ? 0 : (nakMinsByKey[`${emp.id}_${ds}`] || 0)
+                regular = calcActualDayHours(recs, nak, p, emp.name).regular
             }
             // その日の勤務形態が示す「現場配置の時間」
             const eff = effByDs[ds]
@@ -2325,7 +2329,7 @@ async function loadAuditShifts() {
                 <span style="color:#dc2626;font-weight:700">❌ 不足</span><br>
                 ${role.kahai ? `加配の担い手：<b>${role.kahai}</b>／専門の担い手：<b>${role.senmon}</b><br>` : ''}
                 <b style="color:${teamTakesSenmon ? '#15803d' : '#b45309'}">この事業所の方針：加配加算は取る${teamTakesSenmon ? '／専門的支援体制加算も取る' : '／専門的支援体制加算は<u>狙わない</u>（③欄は参考表示）'}</b><br>
-                <b style="color:#92400e">🐷 貯金時間</b>＝${teamTakesSenmon ? '専門' : '加配'}加算を維持したまま<b>早上がり・欠勤で減らせる残り時間</b>です。「今日は○時間早く上がってOK」の判断に使えます（プラスのうちは加算を維持）。<b>予定</b>＝組んだシフト上の余裕、<b>実績</b>＝実際の打刻での余裕。<u>予定がプラスでも、中抜け・早退で実働が減ると実績はマイナスになることがあります</u>。<br>
+                <b style="color:#92400e">🐷 貯金時間</b>＝${teamTakesSenmon ? '専門' : '加配'}加算を維持したまま<b>早上がり・欠勤で減らせる残り時間</b>です。「今日は○時間早く上がってOK」の判断に使えます（プラスのうちは加算を維持）。<b>予定</b>＝組んだシフト上の余裕、<b>実績</b>＝実際の打刻での余裕。<u>予定がプラスでも、非常勤の中抜けや早退で実働が減ると実績はマイナスになることがあります</u>（<b>常勤</b>は月単位の契約時間で換算するため、中抜けは勤務時間に算入し控除しません／所長確認）。<br>
                 <span style="color:#9ca3af">※月をまたぐ週（↔印）も前後の月の日を含めて計算しています。同じ週は前後どちらの月のタブでも同じ結果が出ます。</span>
             </div>
             <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;background:white;border-radius:8px">
