@@ -1511,9 +1511,14 @@ const DUAL_STAFF = ['藤井','輪湖']   // リーノ1・2 両方に応援に入
 const isDualStaff = name => DUAL_STAFF.includes(nameKey(name))
 const AUDIT_SHIFT_TYPES = ['日勤','午前','午後','変則','春夏','有給','AM有休','PM有休','時間有給','研修','休']
 const AUDIT_START = '2026-06-11'  // 勤務表の使用開始日（これより前は監査用も無記入・集計対象外）
-// 春夏期間（この期間は常勤1人＝1日7時間で換算）
-const HARUNATSU_FROM = '2026-07-27', HARUNATSU_TO = '2026-08-12'
-const isHarunatsuPeriod = ds => ds >= HARUNATSU_FROM && ds <= HARUNATSU_TO
+// 長期休暇期間（春夏・春休みなど 8:30〜16:30勤務）。計算は「春夏勤務」シフトで行い、
+// ここの期間は週次パネルに期間ラベル（春夏期間／春休み）を表示するために使う。
+const HARUNATSU_PERIODS = [
+    { from: '2026-07-27', to: '2026-08-12', label: '春夏期間' },
+    { from: '2027-03-23', to: '2027-04-02', label: '春休み' },   // 2027春休み：8:30〜16:30勤務
+]
+const isHarunatsuPeriod = ds => HARUNATSU_PERIODS.some(p => ds >= p.from && ds <= p.to)
+const harunatsuLabelOf = ds => (HARUNATSU_PERIODS.find(p => ds >= p.from && ds <= p.to) || {}).label || '長期期間'
 // 加配の週目標（月パネル・自動配置用に残している旧設定）
 const KAHAI_TARGET = { 'リーノ2': 2.2, 'リーノ1': 1.2 }
 const KAHAI_MIN    = { 'リーノ2': 2.0, 'リーノ1': 1.0 }
@@ -1534,12 +1539,12 @@ const PLACEMENT_EXCLUDE = []
 const countsForPlacement = name =>
     empTypeOf(name) !== '児発管' && !PLACEMENT_EXCLUDE.includes(nameKey(name))
 // 事業所ごとに専門的支援体制加算を狙うか（所長方針）
-//   リーノ1＝狙う／リーノ2＝狙わない（専門担当の藤沢が夏休みに休むため常勤換算1人を作れない）
-const SITE_TAKES_SENMON = { 'リーノ1': true, 'リーノ2': false }
+//   リーノ1・リーノ2とも狙わない＝両事業所とも加配加算のみ取得していく方向（2026-11 所長方針）
+const SITE_TAKES_SENMON = { 'リーノ1': false, 'リーノ2': false }
 // 加算の担い手（表示用のメモ。計算は児発管を除く全職員の合計で行う）
 const KASAN_ROLE = {
-    'リーノ1': { kahai: '坂上・藤井・輪湖', senmon: '常勤の空き＋非常勤の余力（10人以下の週のみ）' },
-    'リーノ2': { kahai: '池内・名取・川平', senmon: '藤沢・名取（夏休みは取得不可）' },
+    'リーノ1': { kahai: '中野', senmon: '小澤' },
+    'リーノ2': { kahai: '名取', senmon: '藤沢' },
 }
 // ===== 1日単位のチェック：午前・午後それぞれに基準配置人数がいるか =====
 // 基準配置は「その時間帯に実際にいるか」で見る（常勤換算の時間数とは別物）。
@@ -2275,9 +2280,11 @@ async function loadAuditShifts() {
             }
             const wEnd = w.days[w.days.length - 1].ds
             const lbl = `${w.key.slice(5).replace('-','/')}〜${wEnd.slice(5).replace('-','/')}`
-            const harunatsu = w.days.some(d => isHarunatsuPeriod(d.ds))
+            const harunatsuDay = w.days.find(d => isHarunatsuPeriod(d.ds))
+            const harunatsu = !!harunatsuDay
+            const harunatsuLbl = harunatsuDay ? harunatsuLabelOf(harunatsuDay.ds) : ''
             wRows += `<tr style="border-bottom:1px solid #e5e7eb;${partial?'background:#fafafa':''}">
-                <td style="padding:5px 8px;font-size:12px;font-weight:600;white-space:nowrap">${lbl}${harunatsu?'<br><span style="font-size:9px;color:#0369a1">春夏期間</span>':''}${crossMonth?'<br><span style="font-size:9px;color:#9ca3af">↔ 月またぎ（前後の月と共通）</span>':''}</td>
+                <td style="padding:5px 8px;font-size:12px;font-weight:600;white-space:nowrap">${lbl}${harunatsu?'<br><span style="font-size:9px;color:#0369a1">'+harunatsuLbl+'</span>':''}${crossMonth?'<br><span style="font-size:9px;color:#9ca3af">↔ 月またぎ（前後の月と共通）</span>':''}</td>
                 <td style="padding:5px 8px;text-align:center">
                     <label style="font-size:11px;cursor:pointer;white-space:nowrap">
                         <input type="checkbox" ${isSmall?'checked':''} onchange="toggleWeekCapacity('${w.key}',this.checked)" style="cursor:pointer"> 10人以下
