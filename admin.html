@@ -1566,12 +1566,12 @@ const PLACEMENT_EXCLUDE = []
 const countsForPlacement = name =>
     empTypeOf(name) !== '児発管' && !PLACEMENT_EXCLUDE.includes(nameKey(name))
 // 事業所ごとに専門的支援体制加算を狙うか（所長方針）
-//   リーノ1・リーノ2とも狙わない＝両事業所とも加配加算のみ取得していく方向（2026-11 所長方針）
-const SITE_TAKES_SENMON = { 'リーノ1': false, 'リーノ2': false }
+//   リーノ1・リーノ2とも「取れたら取る」＝届く週は専門まで狙い、届かない週は加配で止める（2026-12 所長方針）
+const SITE_TAKES_SENMON = { 'リーノ1': true, 'リーノ2': true }
 // 加算の担い手（表示用のメモ。計算は児発管を除く全職員の合計で行う）
 const KASAN_ROLE = {
-    'リーノ1': { kahai: '中野', senmon: '小澤' },
-    'リーノ2': { kahai: '名取', senmon: '藤沢' },
+    'リーノ1': { base: '梅内・藤井＋坂上（＋輪湖は出勤時）', kahai: '中野', senmon: '小澤' },
+    'リーノ2': { base: '池内・舘石・川平（＋輪湖は出勤時）', kahai: '大野', senmon: '名取＋藤沢' },
 }
 // ===== 1日単位のチェック：午前・午後それぞれに基準配置人数がいるか =====
 // 基準配置は「その時間帯に実際にいるか」で見る（常勤換算の時間数とは別物）。
@@ -1748,6 +1748,15 @@ async function loadAuditShifts() {
         days.push({ d: dt.getDate(), dow: dt.getDay(), ds, inMonth: ds >= from && ds <= to })
     }
     const monthColN = days.filter(x => x.inMonth).length + 3   // 名前 + 今月の日数 + 予定/実績
+
+    // 利用者数（日ごと・この事業所）→ 週の基準配置2/3の自動判定に使う。テーブルが無ければ従来の「10人以下」チェックにフォールバック
+    const dailyUsers = {}; let dailyTableOk = true
+    try {
+        const d0 = days[0].ds, d1 = days[days.length - 1].ds
+        const { data: duData, error: duErr } = await db.from('daily_users').select('date,count').eq('team_id', teamId).gte('date', d0).lte('date', d1)
+        if (duErr) throw duErr
+        for (const r of duData || []) dailyUsers[r.date] = r.count
+    } catch(e) { dailyTableOk = false }
 
     // 監査は月単位で見るため、表示・常勤換算は月全体（6/1〜）で算出
     const hasOldPeriod = from < AUDIT_START  // 6/10以前（旧タイムカード期間）を含む月か
@@ -1996,25 +2005,25 @@ async function loadAuditShifts() {
             if (ds > todayStr2) break
             if (isDual && !myDays.has(ds)) continue   // 兼務者は「この事業所に配置した日」の実績だけ計上
             const recs = attByKey[`${emp.id}_${ds}`]
-            let regular = 0
-            if (recs) {
-                const p = planShiftOf(emp, dow, ds, overrideMap)
-                // 常勤は中抜け（短時間の抜け）を勤務時間から控除しない（所長確認：常勤は月単位の契約時間で常勤換算するため）
-                const nak = empTypeOf(emp.name) === '常勤' ? 0 : (nakMinsByKey[`${emp.id}_${ds}`] || 0)
-                regular = calcActualDayHours(recs, nak, p, emp.name).regular
-            }
             // その日の勤務形態が示す「現場配置の時間」
             const eff = effByDs[ds]
             const declared = auditHours(eff, isNonReg, emp.name)
-            if (NO_PUNCH_TYPES.includes(eff)) {
-                // 有休・研修は打刻が無いので勤務形態から補う（常勤の有休は算入／非常勤の有休は0）
+            let regular
+            if (empTypeOf(emp.name) === '常勤') {
+                // 常勤：予定の勤務時間で満額算入する（早退・遅刻・中抜けは控除しない／有休も算入／休=0）。
+                //   常勤は月単位の契約時間で常勤換算するため。産休・育休・療休など長期休は手動で「休」にして外す。
                 regular = declared
+            } else if (NO_PUNCH_TYPES.includes(eff)) {
+                // 非常勤・児発管の有休・研修：打刻が無いので勤務形態から（非常勤の全日有休・時間有休は0）
+                regular = declared
+            } else if (recs) {
+                // 非常勤・児発管：実際の打刻から（中抜け控除）、勤務形態の時間を上限にする
+                //   坂上・池内は現場と計画相談の兼任のため、勤務形態の時間を上限にして計画相談分を除く
+                const nak = nakMinsByKey[`${emp.id}_${ds}`] || 0
+                const p = planShiftOf(emp, dow, ds, overrideMap)
+                regular = Math.min(calcActualDayHours(recs, nak, p, emp.name).regular, declared)
             } else {
-                // ★勤務形態の時間を上限にする
-                //   坂上・池内は現場（午前/午後/日勤）と計画相談の兼任。朝から打刻していても
-                //   勤務形態が「午前」なら現場配置は4.5hまでで、残りは計画相談の時間。
-                //   打刻ベースのまま足すと計画相談まで人員換算に入ってしまうため上限を掛ける。
-                regular = Math.min(regular, declared)
+                regular = 0
             }
             if (regular <= 0) continue
             const wk = weekKeyOf(ds)
@@ -2240,7 +2249,7 @@ async function loadAuditShifts() {
             if (!w) { w = { key: wk, days: [] }; weeks.push(w) }
             w.days.push({ dow, ds })
         }
-        let wRows = ''
+        let wRows = '', missWarn = [], evaluated = 0
         for (const w of weeks) {
             // その週の営業日（平日−祝日、月内の日のみ）と週の基準時間
             let opDays = 0, stdHours = 0
@@ -2251,7 +2260,13 @@ async function loadAuditShifts() {
             }
             if (opDays === 0) continue
             const isSmall  = smallWeeks.has(w.key)
-            const baseNeed = isSmall ? BASE_NEED_SMALL : BASE_NEED_BIG   // 基準配置（児発管除く）
+            // 利用者数（日ごと）が入っていれば、その週の最大人数で基準配置を自動判定（11人以上=3名／10人以下=2名）
+            const wkOpDs = w.days.filter(d => operatingSet.has(d.ds)).map(d => d.ds)
+            const enteredCounts = wkOpDs.map(ds => dailyUsers[ds]).filter(v => v != null).map(Number).filter(v => !isNaN(v))
+            const hasUserData = enteredCounts.length > 0
+            const maxUsers = hasUserData ? Math.max(...enteredCounts) : null
+            const baseNeed = hasUserData ? (maxUsers >= 11 ? BASE_NEED_BIG : BASE_NEED_SMALL)
+                                         : (isSmall ? BASE_NEED_SMALL : BASE_NEED_BIG)   // 基準配置（児発管除く）
             const needKahai  = baseNeed + KAHAI_STEP                     // 加配加算に必要な合計
             const needSenmon = baseNeed + KAHAI_STEP + SENMON_STEP       // 専門加算に必要な合計
             const planHours = weekAllPlan[w.key]   || 0
@@ -2310,12 +2325,24 @@ async function loadAuditShifts() {
             const harunatsuDay = w.days.find(d => isHarunatsuPeriod(d.ds))
             const harunatsu = !!harunatsuDay
             const harunatsuLbl = harunatsuDay ? harunatsuLabelOf(harunatsuDay.ds) : ''
+            // 取りこぼしチェック：到来済みの週で加配が取れていない週を集める（専門は「取れたら取る」なので対象外）
+            if (!futureWk) {
+                evaluated++
+                const kahaiPlanNG = planFTE < needKahai
+                const kahaiActNG  = !ongoingWk && actualFTE < needKahai
+                if (kahaiPlanNG || kahaiActNG) {
+                    const tags = []
+                    if (kahaiPlanNG) tags.push('予定')
+                    if (kahaiActNG)  tags.push('実績')
+                    missWarn.push(`${lbl}（${tags.join('・')}）`)
+                }
+            }
             wRows += `<tr style="border-bottom:1px solid #e5e7eb;${partial?'background:#fafafa':''}">
                 <td style="padding:5px 8px;font-size:12px;font-weight:600;white-space:nowrap">${lbl}${harunatsu?'<br><span style="font-size:9px;color:#0369a1">'+harunatsuLbl+'</span>':''}${crossMonth?'<br><span style="font-size:9px;color:#9ca3af">↔ 月またぎ（前後の月と共通）</span>':''}</td>
                 <td style="padding:5px 8px;text-align:center">
-                    <label style="font-size:11px;cursor:pointer;white-space:nowrap">
-                        <input type="checkbox" ${isSmall?'checked':''} onchange="toggleWeekCapacity('${w.key}',this.checked)" style="cursor:pointer"> 10人以下
-                    </label>
+                    ${hasUserData
+                      ? `<div style="font-size:11px;font-weight:700;color:#374151">最大${maxUsers}人</div><div style="font-size:10px;color:#6b7280">→基準${baseNeed}名(自動)</div>`
+                      : `<label style="font-size:11px;cursor:pointer;white-space:nowrap"><input type="checkbox" ${isSmall?'checked':''} onchange="toggleWeekCapacity('${w.key}',this.checked)" style="cursor:pointer"> 10人以下</label>`}
                 </td>
                 <td style="padding:5px 6px;font-size:11px;text-align:center;color:#6b7280;white-space:nowrap">営業${opDays}日<br>1人=${stdHours}h</td>
                 <td style="padding:5px 6px;text-align:center;white-space:nowrap;background:#f8fafc">
@@ -2352,8 +2379,38 @@ async function loadAuditShifts() {
             </tr>`
         }
         const role = KASAN_ROLE[teamKey] || {}
+        const missBox = !evaluated ? ''
+            : missWarn.length
+            ? `<div style="background:#fef2f2;border:2px solid #dc2626;border-radius:10px;padding:10px 14px;margin-bottom:12px">
+                 <div style="font-size:13px;font-weight:800;color:#dc2626">🚨 加配加算の取りこぼし注意（${teamKey}）</div>
+                 <div style="font-size:12px;color:#991b1b;line-height:1.7;margin-top:3px">到来済みの週のうち、次の週は<b>加配加算のラインに届いていません</b>：<br><b>${missWarn.join('　/　')}</b><br>
+                 <span style="font-size:11px;color:#b45309">※「予定」＝組んだシフト、「実績」＝実際の打刻。実績が届かない週はシフト調整・打刻もれ確認を。専門加算は「取れたら取る」なのでここでは警告しません。</span></div>
+               </div>`
+            : `<div style="background:#f0fdf4;border:1px solid #86efac;border-radius:10px;padding:8px 14px;margin-bottom:12px">
+                 <div style="font-size:12px;font-weight:700;color:#15803d">✅ ${teamKey}：到来済みの全週で加配加算が取れています（取りこぼしなし）</div>
+               </div>`
+        // 利用者数の入力欄（日ごと・この事業所・今月分）
+        let userRows = ''
+        for (const w of weeks) {
+            const wkDays = w.days.filter(d => operatingSet.has(d.ds) && d.ds >= from && d.ds <= to)
+            if (!wkDays.length) continue
+            const inputs = wkDays.map(d => {
+                const val = dailyUsers[d.ds] != null ? dailyUsers[d.ds] : ''
+                const md = d.ds.slice(5).replace('-','/')
+                const dowN = ['日','月','火','水','木','金','土'][new Date(d.ds + 'T00:00:00').getDay()]
+                return `<span style="display:inline-flex;flex-direction:column;align-items:center;margin:2px 4px"><span style="font-size:10px;color:#6b7280">${md}(${dowN})</span><input type="number" min="0" max="99" value="${val}" onchange="saveDailyUsers('${d.ds}',this.value)" style="width:48px;text-align:center;padding:3px;border:1.5px solid #e5e7eb;border-radius:6px;font-size:13px"></span>`
+            }).join('')
+            userRows += `<div style="margin-bottom:4px;line-height:1">${inputs}</div>`
+        }
+        const userPanel = `<div class="no-print" style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:10px 14px;margin-bottom:12px">
+            <div style="font-size:12px;font-weight:700;color:#1e40af;margin-bottom:4px">👥 利用者数の入力（日ごと・児発＋放デイ合算・${teamKey}）${dailyTableOk ? '' : '　<span style="color:#dc2626;font-weight:700">※保存先テーブル未作成（セットアップが必要）</span>'}</div>
+            <div style="font-size:10px;color:#6b7280;margin-bottom:8px">各日の利用者数（人数のみ／<b>児童名は不要</b>）を入れると、その週の最大人数で基準配置2名/3名を自動判定します。空欄のままなら「10人以下」チェックで判定します。</div>
+            ${userRows || '<div style="font-size:11px;color:#9ca3af">この月の営業日がありません</div>'}
+        </div>`
         weekPanel = `<div class="audit-panel" style="margin-top:16px;background:#f8fafc;border-radius:12px;padding:14px 16px;border:1px solid #e5e7eb">
             <div style="font-size:14px;font-weight:700;color:#374151;margin-bottom:4px">📅 週次 人員チェック（${teamKey}）</div>
+            ${missBox}
+            ${userPanel}
             <div style="font-size:11px;color:#6b7280;margin-bottom:8px;line-height:1.8">
                 児発管を除く全職員の常勤換算を積み上げ、<b>①基準配置 → ②児童指導員等加配加算(+1人) → ③専門的支援体制加算(+1人)</b> の順に満たします。<br>
                 1常勤＝1日 <b>8時間</b>（春夏も8:30〜16:30の8時間勤務）× その週の営業日数。「10人以下」にチェックすると基準配置が${BASE_NEED_SMALL}名（通常は${BASE_NEED_BIG}名）になります。<br>
@@ -2361,9 +2418,9 @@ async function loadAuditShifts() {
                 <span style="color:#15803d;font-weight:700">✅ 余裕あり</span>
                 <span style="color:#b45309;font-weight:700">⚠️ ぎりぎり（+${PLACEMENT_BUFFER}人未満）</span>
                 <span style="color:#dc2626;font-weight:700">❌ 不足</span><br>
-                ${role.kahai ? `加配の担い手：<b>${role.kahai}</b>／専門の担い手：<b>${role.senmon}</b><br>` : ''}
+                ${role.kahai ? `${role.base ? `基準配置：<b>${role.base}</b>／` : ''}加配の担い手：<b>${role.kahai}</b>／専門の担い手：<b>${role.senmon}</b><br>` : ''}
                 <b style="color:${teamTakesSenmon ? '#15803d' : '#b45309'}">この事業所の方針：加配加算は取る${teamTakesSenmon ? '／専門的支援体制加算も取る' : '／専門的支援体制加算は<u>狙わない</u>（③欄は参考表示）'}</b><br>
-                <b style="color:#92400e">🐷 貯金時間</b>＝${teamTakesSenmon ? '専門' : '加配'}加算を維持したまま<b>早上がり・欠勤で減らせる残り時間</b>です。「今日は○時間早く上がってOK」の判断に使えます（プラスのうちは加算を維持）。<b>予定</b>＝組んだシフト上の余裕、<b>実績</b>＝実際の打刻での余裕。<u>予定がプラスでも、非常勤の中抜けや早退で実働が減ると実績はマイナスになることがあります</u>（<b>常勤</b>は月単位の契約時間で換算するため、中抜けは勤務時間に算入し控除しません／所長確認）。<br>
+                <b style="color:#92400e">🐷 貯金時間</b>＝${teamTakesSenmon ? '専門' : '加配'}加算を維持したまま<b>早上がり・欠勤で減らせる残り時間</b>です。「今日は○時間早く上がってOK」の判断に使えます（プラスのうちは加算を維持）。<b>予定</b>＝組んだシフト上の余裕、<b>実績</b>＝実際の打刻での余裕。<u>予定がプラスでも、非常勤の中抜けや早退で実働が減ると実績はマイナスになることがあります</u>（<b>常勤</b>は月単位の契約時間で換算するため、中抜け・早退・遅刻は控除せず予定どおりの勤務時間で算入します。産休・育休・療休など長期休は手動で「休」にして外します／所長確認）。<br>
                 <span style="color:#9ca3af">※月をまたぐ週（↔印）も前後の月の日を含めて計算しています。同じ週は前後どちらの月のタブでも同じ結果が出ます。</span>
             </div>
             <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;background:white;border-radius:8px">
@@ -2674,6 +2731,26 @@ async function toggleWeekCapacity(weekStart, isSmall) {
     } catch(e) { alert('エラー: ' + e.message); loadAuditShifts() }
 }
 
+// 利用者数（日ごと・この事業所）を保存。空欄なら削除。保存先テーブル(daily_users)が無ければ案内を出す
+async function saveDailyUsers(date, value) {
+    const teamId = parseInt(document.getElementById('audit-team-filter').value)
+    const raw = (value === '' || value == null) ? null : parseInt(value)
+    const v = (raw == null || isNaN(raw)) ? null : Math.max(0, raw)
+    try {
+        if (v == null) {
+            await db.from('daily_users').delete().eq('team_id', teamId).eq('date', date)
+        } else {
+            const { data: ex, error: selErr } = await db.from('daily_users').select('team_id').eq('team_id', teamId).eq('date', date)
+            if (selErr) throw selErr
+            if (ex && ex.length) await db.from('daily_users').update({ count: v }).eq('team_id', teamId).eq('date', date)
+            else                 await db.from('daily_users').insert({ team_id: teamId, date, count: v })
+        }
+        loadAuditShifts()
+    } catch(e) {
+        alert('利用者数を保存できませんでした。\nSupabaseに「daily_users」テーブルがまだ作られていない可能性があります。\nセットアップ手順をご案内しますので、お知らせください。\n\n詳細: ' + e.message)
+    }
+}
+
 // 手動設定を解除して自動配置に戻す（青枠を消す）
 async function resetAuditShift(empId, date) {
     const emp = employees.find(e => String(e.id) === String(empId))
@@ -2692,7 +2769,7 @@ async function resetAuditShift(empId, date) {
 }
 
 // ---- バックアップ ----
-const BACKUP_TABLES = ['teams','employees','attendance','shifts','shift_requests','audit_shifts','week_capacity','audit_order','roster_lock']
+const BACKUP_TABLES = ['teams','employees','attendance','shifts','shift_requests','audit_shifts','week_capacity','audit_order','roster_lock','daily_users']
 
 async function downloadBackup() {
     const btn = document.getElementById('backup-btn')
