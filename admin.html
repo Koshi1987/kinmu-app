@@ -173,11 +173,11 @@
             }
             /* パネル内の見出し・注意書きも折り返す */
             #audit-tbl .audit-panel > div { white-space: normal !important; }
-            /* 監査タブ印刷：両面1枚（2ページ）に収めるため全体をわずかに縮小する。
-               まだあふれる場合は下の 0.88 を 0.82 など小さくすると、さらに詰まる。 */
-            #tab-audit { zoom: 0.88; }
+            /* 監査タブ印刷：表（勤務形態一覧表＝シフト表）は原寸のまま。裏の各パネル
+               （常勤換算チェック・週次人員チェック）だけ縮小して2ページに収める。
+               まだあふれる場合は下の 0.88 を 0.82 など小さくすると、裏側がさらに詰まる。 */
             #audit-kijun-box { margin-bottom: 6px !important; padding: 6px 10px !important; }
-            .audit-panel { margin-top: 6px !important; }
+            .audit-panel { margin-top: 6px !important; zoom: 0.88; }
             /* 全員分まとめて印刷：コンテナのみ表示 */
             body.printing-all > *:not(#print-all-container) { display: none !important; }
             body.printing-all #print-all-container { display: block !important; }
