@@ -343,6 +343,7 @@
                 <button class="btn btn-ghost" onclick="toggleAdminFix()">✏️ 手動打刻補正</button>
                 <button class="btn btn-ghost" onclick="toggleAdminNak()">🚶 手動中抜け入力</button>
                 <button class="btn btn-ghost" onclick="toggleAdminYkyuu()">🕐 時間有給入力</button>
+                <button class="btn btn-ghost" onclick="toggleAdminLeave()">🌸 有休入力（全日/AM/PM）</button>
                 <button class="btn btn-ghost" onclick="toggleAdminDaikyu()">🔁 手動代休入力</button>
             </div>
 
@@ -388,6 +389,27 @@
                     <span id="aykyuu-msg" style="font-size:13px;margin-left:4px"></span>
                 </div>
                 <div id="aykyuu-list"></div>
+            </div>
+
+            <!-- 管理者 有休入力フォーム（全日・AM・PM） -->
+            <div id="admin-ykyuu2-form" style="display:none;background:white;border-radius:12px;padding:20px;margin-bottom:20px;box-shadow:0 1px 6px rgba(0,0,0,.07);border-left:4px solid #db2777">
+                <div style="font-size:15px;font-weight:700;margin-bottom:14px">🌸 有休の追加・変更・削除（全日／AM／PM）</div>
+                <div class="form-row" style="margin-bottom:10px">
+                    <select id="aykyuu2-emp" style="min-width:120px" onchange="loadLeaveList()"></select>
+                    <input type="date" id="aykyuu2-date">
+                    <select id="aykyuu2-type" style="min-width:150px">
+                        <option value="有給">有給（全日）</option>
+                        <option value="AM有休">AM有休（午前休み）</option>
+                        <option value="PM有休">PM有休（午後休み）</option>
+                    </select>
+                </div>
+                <div style="font-size:11px;color:#6b7280;margin-bottom:10px">保存すると「申請（承認済み）」とシフトの両方に反映します。→ 監査タブ・個人勤務記録・有休残のすべてに反映されます。</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px">
+                    <button class="btn btn-primary" onclick="adminLeave()">💾 保存</button>
+                    <button class="btn btn-danger"  onclick="deleteLeave()">🗑️ この日の有休を削除</button>
+                    <span id="aykyuu2-msg" style="font-size:13px;margin-left:4px"></span>
+                </div>
+                <div id="aykyuu2-list"></div>
             </div>
 
             <!-- 管理者手動代休フォーム -->
@@ -3178,7 +3200,7 @@ async function approveFix(id) {
 }
 
 // 手動入力フォームは1つだけ開く（タブのように排他表示）
-const ADMIN_FORMS = ['admin-fix-form','admin-nak-form','admin-ykyuu-form','admin-daikyu-form']
+const ADMIN_FORMS = ['admin-fix-form','admin-nak-form','admin-ykyuu-form','admin-ykyuu2-form','admin-daikyu-form']
 function openAdminForm(id) {
     const target = document.getElementById(id)
     const willShow = target.style.display === 'none'   // 今閉じているなら開く（開いていれば閉じる＝トグル）
@@ -3359,6 +3381,114 @@ async function loadHourlyLeaveList() {
             <thead><tr style="background:#f5f3ff">
                 <th style="padding:7px 12px;font-size:12px;text-align:left;color:#7c3aed;font-weight:600">日付</th>
                 <th style="padding:7px 12px;font-size:12px;text-align:left;color:#7c3aed;font-weight:600">時間</th>
+                <th style="padding:7px 6px"></th>
+            </tr></thead>
+            <tbody>${rows}</tbody>
+        </table></div>`
+}
+
+// ---- 有休入力（全日・AM・PM）：申請（承認済み）とシフトの両方に反映 ----
+function toggleAdminLeave() {
+    if (!openAdminForm('admin-ykyuu2-form')) return
+    document.getElementById('aykyuu2-emp').innerHTML =
+        employees.map(e => `<option value="${e.id}">${e.name}</option>`).join('')
+    document.getElementById('aykyuu2-date').value = new Date().toLocaleDateString('sv-SE')
+    loadLeaveList()
+}
+
+// 同日のシフトを指定の有休種別に設定（既存あれば更新・無ければ追加）
+async function upsertShiftType(empId, date, type) {
+    const { data: ex } = await db.from('shifts').select('id').eq('employee_id', empId).eq('date', date)
+    if (ex && ex.length > 0) await db.from('shifts').update({ shift_type: type }).eq('id', ex[0].id)
+    else                     await db.from('shifts').insert({ employee_id: empId, date, shift_type: type })
+}
+// 同日のシフトが有休（全日/AM/PM）のままなら削除して既定に戻す（別の勤務形態なら触らない）
+async function clearLeaveShift(empId, date) {
+    const { data: sh } = await db.from('shifts').select('id, shift_type').eq('employee_id', empId).eq('date', date)
+    if (sh && sh.length > 0 && ['有給','AM有休','PM有休'].includes(sh[0].shift_type)) {
+        await db.from('shifts').delete().eq('id', sh[0].id)
+    }
+}
+
+async function adminLeave() {
+    const empId = document.getElementById('aykyuu2-emp').value
+    const date  = document.getElementById('aykyuu2-date').value
+    const type  = document.getElementById('aykyuu2-type').value
+    const msg   = document.getElementById('aykyuu2-msg')
+    if (!empId || !date) { msg.style.color = '#b91c1c'; msg.textContent = '職員と日付を選択してください'; return }
+    const emp = employees.find(e => e.id === empId)
+    try {
+        // 1. 申請（承認済み）：同日の全日/AM/PM有休を一旦消してから登録（重複・種別の切替に対応）
+        await db.from('shift_requests').delete()
+            .eq('employee_id', empId).eq('date', date)
+            .in('requested_type', ['有給','AM有休','PM有休'])
+        await db.from('shift_requests').insert({ employee_id: empId, date, requested_type: type, requested_hours: 0, reason: '', status: 'approved' })
+        // 2. シフトにも反映（監査タブ・常勤換算用）
+        await upsertShiftType(empId, date, type)
+        msg.style.color = '#15803d'
+        msg.textContent = `✅ ${emp?.name} ${date} ${type} を保存しました（申請＋シフト）`
+        setTimeout(() => msg.textContent = '', 4000)
+        loadLeaveList()
+    } catch(e) { alert('エラー: ' + e.message) }
+}
+
+async function deleteLeave() {
+    const empId = document.getElementById('aykyuu2-emp').value
+    const date  = document.getElementById('aykyuu2-date').value
+    const msg   = document.getElementById('aykyuu2-msg')
+    if (!empId || !date) { msg.style.color = '#b91c1c'; msg.textContent = '職員と日付を選択してください'; return }
+    const emp = employees.find(e => e.id === empId)
+    if (!confirm(`${emp?.name} ${date} の有休（全日/AM/PM）を削除します。\n申請とシフト設定の両方を取り消します。よろしいですか？`)) return
+    try {
+        await db.from('shift_requests').delete()
+            .eq('employee_id', empId).eq('date', date)
+            .in('requested_type', ['有給','AM有休','PM有休'])
+        await clearLeaveShift(empId, date)
+        msg.style.color = '#b91c1c'
+        msg.textContent = '🗑️ 削除しました（申請＋シフト）'
+        setTimeout(() => msg.textContent = '', 3000)
+        loadLeaveList()
+    } catch(e) { alert('エラー: ' + e.message) }
+}
+
+async function deleteLeaveById(id, empId, date) {
+    if (!confirm('この有休を削除しますか？（申請とシフト設定の両方を取り消します）')) return
+    try {
+        await db.from('shift_requests').delete().eq('id', id)
+        await clearLeaveShift(empId, date)
+        loadLeaveList()
+    } catch(e) { alert('エラー: ' + e.message) }
+}
+
+async function loadLeaveList() {
+    const empId  = document.getElementById('aykyuu2-emp').value
+    const listEl = document.getElementById('aykyuu2-list')
+    if (!empId || !listEl) return
+    const emp = employees.find(e => e.id === empId)
+    const { data } = await db.from('shift_requests')
+        .select('*').eq('employee_id', empId).in('requested_type', ['有給','AM有休','PM有休'])
+        .eq('status', 'approved').order('date', { ascending: false }).limit(30)
+    if (!data || data.length === 0) {
+        listEl.innerHTML = `<div style="color:#9ca3af;font-size:13px;padding:6px 0">${emp?.name}さんの有休（全日/AM/PM）の記録はありません</div>`
+        return
+    }
+    const rows = data.map(r => {
+        const dow = ['日','月','火','水','木','金','土'][new Date(r.date).getDay()]
+        return `<tr>
+            <td style="padding:6px 12px;font-size:13px">${r.date}（${dow}）</td>
+            <td style="padding:6px 12px;font-size:13px;font-weight:700;color:#be185d">${r.requested_type}</td>
+            <td style="padding:6px 6px">
+                <button class="btn btn-danger btn-sm" onclick="deleteLeaveById('${r.id}','${r.employee_id}','${r.date}')">🗑️ 削除</button>
+            </td>
+        </tr>`
+    }).join('')
+    listEl.innerHTML = `
+        <div style="font-size:13px;font-weight:600;color:#6b7280;margin-bottom:8px">${emp?.name}さんの有休一覧（全日/AM/PM・直近30件）</div>
+        <div style="overflow-x:auto">
+        <table style="width:100%;border-collapse:collapse;border-radius:8px;overflow:hidden;border:1px solid #e5e7eb">
+            <thead><tr style="background:#fdf2f8">
+                <th style="padding:7px 12px;font-size:12px;text-align:left;color:#be185d;font-weight:600">日付</th>
+                <th style="padding:7px 12px;font-size:12px;text-align:left;color:#be185d;font-weight:600">種別</th>
                 <th style="padding:7px 6px"></th>
             </tr></thead>
             <tbody>${rows}</tbody>
