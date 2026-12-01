@@ -173,6 +173,11 @@
             }
             /* パネル内の見出し・注意書きも折り返す */
             #audit-tbl .audit-panel > div { white-space: normal !important; }
+            /* 監査タブ印刷：両面1枚（2ページ）に収めるため全体をわずかに縮小する。
+               まだあふれる場合は下の 0.88 を 0.82 など小さくすると、さらに詰まる。 */
+            #tab-audit { zoom: 0.88; }
+            #audit-kijun-box { margin-bottom: 6px !important; padding: 6px 10px !important; }
+            .audit-panel { margin-top: 6px !important; }
             /* 全員分まとめて印刷：コンテナのみ表示 */
             body.printing-all > *:not(#print-all-container) { display: none !important; }
             body.printing-all #print-all-container { display: block !important; }
