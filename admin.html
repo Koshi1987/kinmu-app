@@ -387,7 +387,12 @@
                         <option value="6">6時間</option>
                         <option value="7">7時間</option>
                     </select>
+                    <select id="aykyuu-half" style="min-width:100px">
+                        <option value="AM">午前休</option>
+                        <option value="PM">午後休</option>
+                    </select>
                 </div>
+                <div style="font-size:11px;color:#6b7280;margin-bottom:8px">※午前休/午後休は、どちらの時間帯に取るかです（基準配置の判定に使います。2時間以下は在席、5時間以上は終日扱い）。</div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px">
                     <button class="btn btn-primary" onclick="adminHourlyLeave()">💾 保存</button>
                     <button class="btn btn-danger"  onclick="deleteHourlyLeave()">🗑️ この日の時間有給を削除</button>
@@ -749,13 +754,14 @@ const HOLIDAYS = new Set([
 ])
 
 // ---- パスワード ----
-function checkPw() {
+async function checkPw() {
     if (document.getElementById('pw-input').value === ADMIN_PASSWORD) {
         document.getElementById('pw-screen').classList.add('hidden')
         document.getElementById('main-app').classList.remove('hidden')
-        loadMaster()
+        await loadMaster()
         switchTab('today')
         checkPendingBadge()
+        checkLoginAlerts()   // 基準配置・加配・打刻の注意点をログイン時にお知らせ
     } else {
         document.getElementById('pw-err').classList.remove('hidden')
     }
@@ -1091,6 +1097,13 @@ async function loadShiftsMonthly() {
         if (!attMap[k]) attMap[k] = []
         attMap[k].push(r)
     }
+    // 時間有給の時間数・時間帯（表示「時間給AM4」等に使う）。全タブ共通で取得
+    const jikanMap = {}
+    {
+        const { data: jd } = await db.from('shift_requests').select('employee_id,date,requested_hours,reason')
+            .eq('status', 'approved').eq('requested_type', '時間有給').gte('date', from).lte('date', to)
+        for (const r of jd || []) jikanMap[`${r.employee_id}_${r.date}`] = { hours: r.requested_hours || 0, half: parseJikanHalf(r.reason) }
+    }
     // 中抜け・AM/PM/時間有給はチーム別の実績集計のみで使うため、その時だけ取得
     if (teamFilter !== 'all') {
         const [{ data: nakData }, { data: leaveData }] = await Promise.all([
@@ -1240,8 +1253,8 @@ async function loadShiftsMonthly() {
                     // ds > today（未来日）→ 何も加算しない（0スタート）
                 }
 
-                // 休日出勤・代休のラベル表示
-                const dispSt = isDaikyu ? '代休' : (holidayWork ? '休日出勤' : st)
+                // 休日出勤・代休のラベル表示（時間有給は「時間給AM4」等に）
+                const dispSt = isDaikyu ? '代休' : (holidayWork ? '休日出勤' : (st === '時間有給' ? jikanLabel((jikanMap[key]||{}).hours, (jikanMap[key]||{}).half) : st))
                 const cellBg = isDaikyu ? '#e0f2fe' : (holidayWork ? '#dbeafe' : bg)
                 // 長いラベル（AM有休・時間有給など）は文字を縮小＋折り返して見切れ防止
                 const stFont = dispSt.length >= 4 ? 8 : dispSt.length === 3 ? 9 : 11
@@ -1577,8 +1590,25 @@ const KASAN_ROLE = {
 // 基準配置は「その時間帯に実際にいるか」で見る（常勤換算の時間数とは別物）。
 // 有給・研修の人はその場にいないので頭数に数えない。
 // ただし AM有休＝午前だけ休み→午後は勤務、PM有休＝午後だけ休み→午前は勤務。
-const COVER_AM = ['日勤','午前','変則','春夏','PM有休','時間有給']   // 午前にいる勤務形態
-const COVER_PM = ['日勤','午後','変則','春夏','AM有休','時間有給']   // 午後にいる勤務形態
+// ★時間有給は、何時間・どの時間帯に取ったか分からないため、在席とみなさず頭数に数えない（安全側）。
+const COVER_AM = ['日勤','午前','変則','春夏','PM有休']   // 午前にいる勤務形態
+const COVER_PM = ['日勤','午後','変則','春夏','AM有休']   // 午後にいる勤務形態
+// 時間有給の表示・判定ヘルパー（reason に JSON {half:'AM'|'PM', note} を保存。旧データは素のテキスト）
+function parseJikanHalf(reason) {
+    if (!reason) return null
+    try { const o = JSON.parse(reason); return (o && o.half) ? o.half : null } catch(e) { return null }
+}
+function parseJikanNote(reason) {
+    if (!reason) return ''
+    try { const o = JSON.parse(reason); if (o && (o.half !== undefined || o.note !== undefined)) return o.note || '' } catch(e) {}
+    return reason
+}
+// 表示ラベル：5時間以上または時間帯不明は「時間給N」、それ未満は「時間給AM4」「時間給PM2」
+function jikanLabel(hours, half) {
+    hours = hours || 0
+    if (hours >= 5 || !half) return '時間給' + (hours || '')
+    return '時間給' + half + hours
+}
 // 打刻が無い勤務形態（実績は勤務形態から補う）
 const NO_PUNCH_TYPES = ['有給','AM有休','PM有休','時間有給','研修']
 // 同じ日に2人とも休むと基準配置が崩れる組み合わせ
@@ -1630,6 +1660,7 @@ function planShiftOf(emp, dow, ds, overrideMap) {
     return (isWknd || fixedOff || isHoliday) ? '休' : (emp.default_shift || '日勤')
 }
 
+const AUDIT_ISSUES = {}   // ログイン時お知らせ用：事業所ごとの検知結果を loadAuditShifts が保存
 async function loadAuditShifts() {
     const month = getAuditMonth()
     const [year, mon] = month.split('-')
@@ -1713,7 +1744,7 @@ async function loadAuditShifts() {
     const todayStr2 = new Date().toLocaleDateString('sv-SE')
     const [{ data: attData }, { data: leaveData }, { data: nakData }, { data: daikyuData }] = await Promise.all([
         db.from('attendance').select('*').gte('date', qFrom).lte('date', qTo).order('timestamp'),
-        db.from('shift_requests').select('employee_id,date').eq('status','approved')
+        db.from('shift_requests').select('employee_id,date,requested_type,requested_hours,reason').eq('status','approved')
             .in('requested_type',['有給','AM有休','PM有休','時間有給','研修']).gte('date', qFrom).lte('date', qTo),
         db.from('shift_requests').select('employee_id,date,reason').eq('status','approved')
             .eq('requested_type','中抜け').gte('date', qFrom).lte('date', qTo),
@@ -1723,6 +1754,10 @@ async function loadAuditShifts() {
     const clockedSet = new Set((attData || []).filter(r => r.type === 'clock_in').map(r => `${r.employee_id}_${r.date}`))
     const leaveSet   = new Set((leaveData || []).map(r => `${r.employee_id}_${r.date}`))
     const daikyuSet  = new Set((daikyuData || []).map(r => `${r.employee_id}_${r.date}`))
+    const jikanMap = {}   // 時間有給の { hours, half } を日付・職員ごとに
+    for (const r of leaveData || []) {
+        if (r.requested_type === '時間有給') jikanMap[`${r.employee_id}_${r.date}`] = { hours: r.requested_hours || 0, half: parseJikanHalf(r.reason) }
+    }
     // 「10人以下」の週（チェックが入っている週だけ行が入る）
     const { data: capData } = await db.from('week_capacity').select('week_start')
     const smallWeeks = new Set((capData || []).map(r => r.week_start))
@@ -1941,7 +1976,7 @@ async function loadAuditShifts() {
             const isHolWork = isHolidayDay(ds, dow) && clockedSet.has(key) && !WORKING_TYPES.includes(st)
             // 代休の日は配置0h（休扱い）。休日出勤は残業扱いで配置に入れない
             const effSt  = isDaikyu ? '休' : st
-            const dispSt = isDaikyu ? '代休' : (isHolWork ? '休日出勤' : st)
+            const dispSt = isDaikyu ? '代休' : (isHolWork ? '休日出勤' : (st === '時間有給' ? jikanLabel((jikanMap[key]||{}).hours, (jikanMap[key]||{}).half) : st))
             const bg = isDaikyu ? '#e0f2fe' : (isHolWork ? '#dbeafe' : (SHIFT_COLORS[st] || '#fff'))
             const dayH = auditHours(effSt, isNonReg, emp.name)
             if (inMonth) empHours += dayH  // 月の常勤換算列は今月分だけ（代休は0h）
@@ -1958,6 +1993,15 @@ async function loadAuditShifts() {
                 weekAllPlan[wk] = (weekAllPlan[wk] || 0) + dayH
                 if (COVER_AM.includes(effSt)) dayCover[ds].am.push(emp.name)
                 if (COVER_PM.includes(effSt)) dayCover[ds].pm.push(emp.name)
+                // 時間有給：2時間以下は在席（両方）、2h超はAM/PMの反対の半分だけ在席、5h以上は不在
+                if (effSt === '時間有給') {
+                    const j = jikanMap[key] || { hours: 0, half: null }
+                    if (j.hours <= 2) { dayCover[ds].am.push(emp.name); dayCover[ds].pm.push(emp.name) }
+                    else if (j.hours < 5) {
+                        if (j.half === 'AM') dayCover[ds].pm.push(emp.name)        // 午前休→午後は在席
+                        else if (j.half === 'PM') dayCover[ds].am.push(emp.name)   // 午後休→午前は在席
+                    }
+                }
             }
             if (inMonth && (effSt === '午前' || effSt === '午後')) halfDay++
             if (inMonth && effSt === '日勤') nikkin++
@@ -2230,7 +2274,7 @@ async function loadAuditShifts() {
     const kahaiTarget = teamKey ? KAHAI_TARGET[teamKey] : 0
     const kahaiMin    = teamKey ? KAHAI_MIN[teamKey]    : 0
     const teamTakesSenmon = !!SITE_TAKES_SENMON[teamKey]   // この事業所は専門加算を狙うか
-    let weekPanel = ''
+    let weekPanel = '', missWarn = []
     if (teamKey && auditView.week) {
         // 月内の週（月曜始まり）を作る
         const weeks = []
@@ -2240,7 +2284,7 @@ async function loadAuditShifts() {
             if (!w) { w = { key: wk, days: [] }; weeks.push(w) }
             w.days.push({ dow, ds })
         }
-        let wRows = '', missWarn = [], evaluated = 0
+        let wRows = '', evaluated = 0; missWarn = []
         for (const w of weeks) {
             // その週の営業日（平日−祝日、月内の日のみ）と週の基準時間
             let opDays = 0, stdHours = 0
@@ -2419,6 +2463,75 @@ async function loadAuditShifts() {
            </div>`
 
     document.getElementById('audit-tbl').innerHTML = lockBar + table + panel + weekPanel
+
+    // ログイン時お知らせ用に、この事業所の検知結果を保存
+    AUDIT_ISSUES[teamId] = {
+        name: (teams.find(t => t.id === teamId) || {}).name || ('チーム' + teamId),
+        month,
+        dayShort: dayShort.map(d => ({ ds: d.ds, half: d.half, n: d.n, need: d.need })),
+        missWarn: missWarn.slice(),
+        conflicts: conflicts.map(c => ({ name: c.name, ds: c.ds, reason: c.reason }))
+    }
+}
+
+// ===== ログイン時のお知らせポップアップ =====
+// 既存の監査計算（最適化込み）を両事業所ぶん走らせ、検知結果をまとめてポップアップで知らせる
+async function checkLoginAlerts() {
+    try {
+        if (localStorage.getItem('kinmu-alert-dismiss') === new Date().toLocaleDateString('sv-SE')) return
+    } catch(e) {}
+    try {
+        const filterEl = document.getElementById('audit-team-filter')
+        if (!filterEl.options.length) filterEl.innerHTML = teams.map(t => `<option value="${t.id}">${t.name}</option>`).join('')
+        const savedFilter = filterEl.value
+        const savedView = { daily: auditView.daily, week: auditView.week }
+        auditView.daily = true; auditView.week = true   // チェックに必要なので一時的にON（保存はしない）
+        const curMonth = getAuditMonth()
+        for (const t of teams) {
+            filterEl.value = t.id
+            await loadAuditShifts()
+        }
+        auditView.daily = savedView.daily; auditView.week = savedView.week
+        if (savedFilter) filterEl.value = savedFilter
+        const issues = teams.map(t => AUDIT_ISSUES[t.id]).filter(x => x && x.month === curMonth)
+        showAlertPopup(issues, curMonth)
+    } catch(e) { /* 失敗してもログインは続行 */ }
+}
+
+function showAlertPopup(issues, month) {
+    const has = issues.some(x => x.dayShort.length || x.missWarn.length || x.conflicts.length)
+    if (!has) return
+    let body = ''
+    for (const x of issues) {
+        const parts = []
+        if (x.dayShort.length) {
+            const dl = x.dayShort.slice(0,10).map(d => `${d.ds.slice(5).replace('-','/')} ${d.half} ${d.n}/${d.need}名`).join('、')
+            parts.push(`<div style="color:#b91c1c;font-weight:700;font-size:13px">🚨 基準配置が足りない日 ${x.dayShort.length}件</div><div style="font-size:12px;color:#991b1b;margin:2px 0 8px;line-height:1.6">${dl}${x.dayShort.length>10?' 他…':''}</div>`)
+        }
+        if (x.missWarn.length) {
+            parts.push(`<div style="color:#b45309;font-weight:700;font-size:13px">⚠️ 加配加算が取れない週 ${x.missWarn.length}件</div><div style="font-size:12px;color:#92400e;margin:2px 0 8px;line-height:1.6">${x.missWarn.join('、')}</div>`)
+        }
+        if (x.conflicts.length) {
+            const cl = x.conflicts.slice(0,10).map(c => `${c.ds.slice(5).replace('-','/')} ${c.name}（${c.reason}）`).join('、')
+            parts.push(`<div style="color:#7c3aed;font-weight:700;font-size:13px">❓ 打刻なし等で要確認 ${x.conflicts.length}件</div><div style="font-size:12px;color:#5b21b6;margin:2px 0 8px;line-height:1.6">${cl}${x.conflicts.length>10?' 他…':''}</div>`)
+        }
+        if (parts.length) body += `<div style="margin-bottom:12px"><div style="font-weight:800;color:#1e3a8a;border-bottom:1px solid #e5e7eb;padding-bottom:3px;margin-bottom:5px">${x.name}</div>${parts.join('')}</div>`
+    }
+    const ov = document.createElement('div')
+    ov.id = 'alert-popup'
+    ov.className = 'no-print'
+    ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:10000;display:flex;align-items:center;justify-content:center;padding:16px'
+    ov.innerHTML = `<div style="background:white;border-radius:14px;max-width:560px;width:100%;max-height:85vh;overflow:auto;box-shadow:0 10px 40px rgba(0,0,0,.3);padding:20px 22px">
+        <div style="font-size:17px;font-weight:800;color:#dc2626;margin-bottom:4px">⚠️ ${month} の確認事項</div>
+        <div style="font-size:12px;color:#6b7280;margin-bottom:12px">基準配置・加配加算・打刻に注意点があります。監査タブで詳しく確認してください。</div>
+        ${body}
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px;flex-wrap:wrap">
+            <button onclick="var e=document.getElementById('alert-popup');if(e)e.remove()" style="padding:8px 16px;border-radius:8px;border:1px solid #d1d5db;background:white;font-weight:700;cursor:pointer">閉じる</button>
+            <button onclick="try{localStorage.setItem('kinmu-alert-dismiss',new Date().toLocaleDateString('sv-SE'))}catch(e){};var el=document.getElementById('alert-popup');if(el)el.remove()" style="padding:8px 16px;border-radius:8px;border:none;background:#1d4ed8;color:white;font-weight:700;cursor:pointer">今日は表示しない</button>
+        </div>
+    </div>`
+    ov.addEventListener('click', e => { if (e.target === ov) ov.remove() })
+    document.body.appendChild(ov)
 }
 
 // 現在の全職員の所属マップ { empId: team_id } を作る
@@ -3153,6 +3266,9 @@ async function loadRequests() {
                     const d = JSON.parse(r.reason)
                     doneDetail = ` ${d.start}〜（${d.purpose || ''}）`
                 } catch(e) {}
+            } else if (r.requested_type === '時間有給') {
+                const h = parseJikanHalf(r.reason), nt = parseJikanNote(r.reason)
+                doneDetail = (h ? ` ${h==='AM'?'午前休':'午後休'}` : '') + (nt ? ` ${nt}` : '')
             } else if (r.requested_type !== '打刻補正' && r.reason) {
                 doneDetail = ` ${r.reason}`
             }
@@ -3338,20 +3454,23 @@ async function adminHourlyLeave() {
     const empId = document.getElementById('aykyuu-emp').value
     const date  = document.getElementById('aykyuu-date').value
     const hours = parseInt(document.getElementById('aykyuu-hours').value)
+    const half  = document.getElementById('aykyuu-half').value
     const msg   = document.getElementById('aykyuu-msg')
     if (!empId || !date) { msg.textContent = '職員と日付を選択してください'; return }
     const emp = employees.find(e => e.id === empId)
     try {
         const { data: ex } = await db.from('shift_requests')
-            .select('id').eq('employee_id', empId).eq('date', date).eq('requested_type', '時間有給')
-        const payload = { employee_id: empId, date, requested_type: '時間有給', requested_hours: hours, reason: '', status: 'approved' }
+            .select('id,reason').eq('employee_id', empId).eq('date', date).eq('requested_type', '時間有給')
+        const note = (ex && ex.length > 0) ? parseJikanNote(ex[0].reason) : ''
+        const reason = JSON.stringify({ half, note })
         if (ex && ex.length > 0) {
-            await db.from('shift_requests').update({ requested_hours: hours, status: 'approved' }).eq('id', ex[0].id)
+            await db.from('shift_requests').update({ requested_hours: hours, reason, status: 'approved' }).eq('id', ex[0].id)
         } else {
-            await db.from('shift_requests').insert(payload)
+            await db.from('shift_requests').insert({ employee_id: empId, date, requested_type: '時間有給', requested_hours: hours, reason, status: 'approved' })
         }
+        await upsertShiftType(empId, date, '時間有給')   // シフトにも反映（監査・シフト表に時間給AM4等で表示）
         msg.style.color = '#15803d'
-        msg.textContent = `✅ ${emp?.name} ${date} 時間有給 ${hours}時間 を保存しました`
+        msg.textContent = `✅ ${emp?.name} ${date} 時間有給 ${hours}時間（${half==='AM'?'午前休':'午後休'}）を保存しました`
         setTimeout(() => msg.textContent = '', 4000)
         loadHourlyLeaveList()
     } catch(e) { alert('エラー: ' + e.message) }
@@ -3367,6 +3486,8 @@ async function deleteHourlyLeave() {
     try {
         await db.from('shift_requests').delete()
             .eq('employee_id', empId).eq('date', date).eq('requested_type', '時間有給')
+        const { data: sh } = await db.from('shifts').select('id,shift_type').eq('employee_id', empId).eq('date', date)
+        if (sh && sh.length && sh[0].shift_type === '時間有給') await db.from('shifts').delete().eq('id', sh[0].id)
         msg.style.color = '#b91c1c'
         msg.textContent = '🗑️ 削除しました'
         setTimeout(() => msg.textContent = '', 3000)
@@ -3376,7 +3497,14 @@ async function deleteHourlyLeave() {
 
 async function deleteHourlyLeaveById(id) {
     if (!confirm('この時間有給を削除しますか？')) return
-    await db.from('shift_requests').delete().eq('id', id)
+    try {
+        const { data: row } = await db.from('shift_requests').select('employee_id,date').eq('id', id)
+        await db.from('shift_requests').delete().eq('id', id)
+        if (row && row.length) {
+            const { data: sh } = await db.from('shifts').select('id,shift_type').eq('employee_id', row[0].employee_id).eq('date', row[0].date)
+            if (sh && sh.length && sh[0].shift_type === '時間有給') await db.from('shifts').delete().eq('id', sh[0].id)
+        }
+    } catch(e) { alert('エラー: ' + e.message) }
     loadHourlyLeaveList()
 }
 
@@ -3396,7 +3524,7 @@ async function loadHourlyLeaveList() {
         const dow = ['日','月','火','水','木','金','土'][new Date(r.date).getDay()]
         return `<tr>
             <td style="padding:6px 12px;font-size:13px">${r.date}（${dow}）</td>
-            <td style="padding:6px 12px;font-size:13px;font-weight:700;color:#7c3aed">${r.requested_hours}時間</td>
+            <td style="padding:6px 12px;font-size:13px;font-weight:700;color:#7c3aed">${r.requested_hours}時間${(function(){const h=parseJikanHalf(r.reason);return h?'（'+(h==='AM'?'午前休':'午後休')+'）':''})()}</td>
             <td style="padding:6px 6px">
                 <button class="btn btn-danger btn-sm" onclick="deleteHourlyLeaveById('${r.id}')">🗑️ 削除</button>
             </td>
@@ -3713,7 +3841,7 @@ async function loadMonthly() {
     }
 
     const fmt = t => new Date(t).toLocaleTimeString('ja-JP', {hour:'2-digit', minute:'2-digit'})
-    let rows = '', totalMins = 0, totalOt = 0, holidayWorkTotal = 0, daikyuTotal = 0, totalNakMins = 0
+    let rows = '', totalMins = 0, totalOt = 0, holidayWorkTotal = 0, daikyuTotal = 0, totalNakMins = 0, totalLate = 0, totalEarly = 0
 
     // 日付リスト：選択月11日〜月末、翌月1日〜10日
     const dates = []
@@ -3755,6 +3883,12 @@ async function loadMonthly() {
         daikyuTotal += daikyuMins
         totalMins += dayTotal
         if (!holidayWork) totalNakMins += nakMins   // 月の中抜け合計（控除前後を合計行に表示するため）
+        let dayLate = 0, dayEarly = 0
+        if (!holidayWork && WORKING_TYPES.includes(shiftType) && ci && !fullDayLeave) {
+            const le = calcLateEarly(recs, shiftType, emp.name)
+            dayLate = le.late; dayEarly = le.early
+        }
+        totalLate += dayLate; totalEarly += dayEarly
         if (!ci && !co && !leaveLabel && !nakLabel && !daikyu) continue
         const weekend = dow === 0 || dow === 6
         const badges = [
@@ -3774,25 +3908,38 @@ async function loadMonthly() {
         rows += `<td>${co ? fmt(co.timestamp) : '-'}</td>`
         rows += `<td>${dayTotal > 0 ? toHHMM(dayTotal) : '-'}</td>`
         rows += `<td>${dayOt > 0 ? `<span style="color:#b91c1c;font-weight:600">${toHHMM(dayOt)}</span>` : '-'}</td>`
+        const leBadge = [
+            dayLate > 0 ? `<span style="color:#b91c1c;font-weight:600">遅刻${dayLate}分</span>` : '',
+            dayEarly > 0 ? `<span style="color:#b91c1c;font-weight:600">早退${dayEarly}分</span>` : ''
+        ].filter(Boolean).join('<br>')
         rows += `<td>${badges.trim() || ''}</td>`
-        rows += `<td>${nakBadge}</td></tr>`
+        rows += `<td>${nakBadge}</td>`
+        rows += `<td>${leBadge}</td></tr>`
     }
 
     // 休日出勤の残業は「休日出勤合計 − 代休合計」だけ計上（代休で振り替えた分は残業にしない）
     const holidayOt = Math.max(0, holidayWorkTotal - daikyuTotal)
     totalOt += holidayOt
 
-    if (!rows) rows = '<tr><td colspan="9" style="text-align:center;color:#9ca3af">記録がありません</td></tr>'
+    if (!rows) rows = '<tr><td colspan="10" style="text-align:center;color:#9ca3af">記録がありません</td></tr>'
     const daikyuNote = (holidayWorkTotal > 0 || daikyuTotal > 0)
-        ? `<tr><td colspan="9" style="font-size:11px;color:#0369a1;background:#f0f9ff;padding:5px 10px">休日出勤 計${toHHMM(holidayWorkTotal)} ／ 代休 計${toHHMM(daikyuTotal)} ／ 残業に計上した休日出勤分 ${toHHMM(holidayOt)}（代休残高 ${toHHMM(Math.max(0,holidayWorkTotal-daikyuTotal))}）</td></tr>` : ''
-    const grossMins = totalMins + totalNakMins
-    const workCell = totalNakMins > 0
-        ? `<div style="font-size:11px;color:#6b7280">合計 ${toHHMM(grossMins)}</div><div style="font-size:11px;color:#9a3412">中抜け −${toHHMM(totalNakMins)}</div><div style="font-weight:700;border-top:1px solid #d1d5db">差引 ${toHHMM(totalMins)}</div>`
+        ? `<tr><td colspan="10" style="font-size:11px;color:#0369a1;background:#f0f9ff;padding:5px 10px">休日出勤 計${toHHMM(holidayWorkTotal)} ／ 代休 計${toHHMM(daikyuTotal)} ／ 残業に計上した休日出勤分 ${toHHMM(holidayOt)}（代休残高 ${toHHMM(Math.max(0,holidayWorkTotal-daikyuTotal))}）</td></tr>` : ''
+    const deducTotal = totalNakMins + totalLate + totalEarly
+    const grossMins = totalMins + deducTotal
+    const workCell = deducTotal > 0
+        ? `<div style="font-size:11px;color:#6b7280">合計 ${toHHMM(grossMins)}</div>`
+          + (totalLate  > 0 ? `<div style="font-size:11px;color:#b91c1c">遅刻 −${toHHMM(totalLate)}</div>` : '')
+          + (totalEarly > 0 ? `<div style="font-size:11px;color:#b91c1c">早退 −${toHHMM(totalEarly)}</div>` : '')
+          + (totalNakMins > 0 ? `<div style="font-size:11px;color:#9a3412">中抜け −${toHHMM(totalNakMins)}</div>` : '')
+          + `<div style="font-weight:700;border-top:1px solid #d1d5db">差引 ${toHHMM(totalMins)}</div>`
         : toHHMM(totalMins)
     const nakTotalCell = totalNakMins > 0 ? `<span style="color:#9a3412;font-weight:600">−${toHHMM(totalNakMins)}</span>` : ''
-    rows += daikyuNote + `<tr class="total-row"><td>合計</td><td>-</td><td>-</td><td>-</td><td>-</td><td>${workCell}</td><td style="color:#b91c1c">${totalOt > 0 ? toHHMM(totalOt) : '-'}</td><td></td><td>${nakTotalCell}</td></tr>`
+    const leTotalCell = (totalLate > 0 || totalEarly > 0)
+        ? `<span style="color:#b91c1c;font-weight:600">${totalLate>0?'遅刻−'+toHHMM(totalLate):''}${(totalLate>0&&totalEarly>0)?'<br>':''}${totalEarly>0?'早退−'+toHHMM(totalEarly):''}</span>`
+        : ''
+    rows += daikyuNote + `<tr class="total-row"><td>合計</td><td>-</td><td>-</td><td>-</td><td>-</td><td>${workCell}</td><td style="color:#b91c1c">${totalOt > 0 ? toHHMM(totalOt) : '-'}</td><td></td><td>${nakTotalCell}</td><td>${leTotalCell}</td></tr>`
     document.getElementById('monthly-tbl').innerHTML =
-        `<table><thead><tr><th>日付</th><th>出勤</th><th>休憩イン</th><th>休憩アウト</th><th>退勤</th><th>勤務時間</th><th style="color:#b91c1c">残業</th><th style="color:#9d174d">有給</th><th style="color:#9a3412">中抜け</th></tr></thead><tbody>${rows}</tbody></table>`
+        `<table><thead><tr><th>日付</th><th>出勤</th><th>休憩イン</th><th>休憩アウト</th><th>退勤</th><th>勤務時間</th><th style="color:#b91c1c">残業</th><th style="color:#9d174d">有給</th><th style="color:#9a3412">中抜け</th><th style="color:#b91c1c">遅刻/早退</th></tr></thead><tbody>${rows}</tbody></table>`
         + buildMonthlyCarTable(carRecords)
 }
 
@@ -3830,7 +3977,7 @@ async function buildEmpMonthlyHTML(emp, month) {
     for (let d = 11; d <= lastDayOfMonth; d++) dates.push(`${month}-${String(d).padStart(2,'0')}`)
     for (let d = 1; d <= 10; d++) dates.push(`${nextYear}-${nextMon}-${String(d).padStart(2,'0')}`)
 
-    let rows = '', totalMins = 0, totalOt = 0, holidayWorkTotal = 0, daikyuTotal = 0, totalNakMins = 0
+    let rows = '', totalMins = 0, totalOt = 0, holidayWorkTotal = 0, daikyuTotal = 0, totalNakMins = 0, totalLate = 0, totalEarly = 0
     for (const ds of dates) {
         const dateObj = new Date(ds)
         const dow = dateObj.getDay()
@@ -3859,6 +4006,12 @@ async function buildEmpMonthlyHTML(emp, month) {
         daikyuTotal += daikyuMins
         totalMins += dayTotal
         if (!holidayWork) totalNakMins += nakMins   // 月の中抜け合計（控除前後を合計行に表示するため）
+        let dayLate = 0, dayEarly = 0
+        if (!holidayWork && WORKING_TYPES.includes(shiftType) && ci && !fullDayLeave) {
+            const le = calcLateEarly(recs, shiftType, emp.name)
+            dayLate = le.late; dayEarly = le.early
+        }
+        totalLate += dayLate; totalEarly += dayEarly
         if (!ci && !co && !leaveLabel && !nakLabel && !daikyu) continue
         const weekend = dow === 0 || dow === 6
         const badges = [
@@ -3868,25 +4021,34 @@ async function buildEmpMonthlyHTML(emp, month) {
             early ? `<span style="background:#fef3c7;color:#92400e;font-size:10px;padding:1px 6px;border-radius:999px;font-weight:700">🌅早出${early}〜</span>` : ''
         ].join(' ').trim()
         const nakBadge = nakLabel ? `<span style="background:#fed7aa;color:#9a3412;font-size:10px;padding:1px 6px;border-radius:999px;font-weight:600">${nakLabel}</span>` : ''
-        rows += `<tr ${weekend && !holidayWork ? 'style="color:#9ca3af"' : ''}><td>${dateObj.getMonth()+1}/${dateObj.getDate()}（${dayName}）</td><td>${ci ? fmt(ci.timestamp) : '-'}</td><td>${bs ? fmt(bs.timestamp) : '-'}</td><td>${be ? fmt(be.timestamp) : '-'}</td><td>${co ? fmt(co.timestamp) : '-'}</td><td>${dayTotal > 0 ? toHHMM(dayTotal) : '-'}</td><td>${dayOt > 0 ? `<span style="color:#b91c1c;font-weight:600">${toHHMM(dayOt)}</span>` : '-'}</td><td>${badges}</td><td>${nakBadge}</td></tr>`
+        const leBadge = [dayLate > 0 ? `<span style="color:#b91c1c;font-weight:600">遅刻${dayLate}分</span>` : '', dayEarly > 0 ? `<span style="color:#b91c1c;font-weight:600">早退${dayEarly}分</span>` : ''].filter(Boolean).join('<br>')
+        rows += `<tr ${weekend && !holidayWork ? 'style="color:#9ca3af"' : ''}><td>${dateObj.getMonth()+1}/${dateObj.getDate()}（${dayName}）</td><td>${ci ? fmt(ci.timestamp) : '-'}</td><td>${bs ? fmt(bs.timestamp) : '-'}</td><td>${be ? fmt(be.timestamp) : '-'}</td><td>${co ? fmt(co.timestamp) : '-'}</td><td>${dayTotal > 0 ? toHHMM(dayTotal) : '-'}</td><td>${dayOt > 0 ? `<span style="color:#b91c1c;font-weight:600">${toHHMM(dayOt)}</span>` : '-'}</td><td>${badges}</td><td>${nakBadge}</td><td>${leBadge}</td></tr>`
     }
     totalOt += Math.max(0, holidayWorkTotal - daikyuTotal)  // 休日出勤の残業＝休日出勤−代休
-    if (!rows) rows = '<tr><td colspan="9" style="text-align:center;color:#9ca3af">記録がありません</td></tr>'
+    if (!rows) rows = '<tr><td colspan="10" style="text-align:center;color:#9ca3af">記録がありません</td></tr>'
     if (holidayWorkTotal > 0 || daikyuTotal > 0)
-        rows += `<tr><td colspan="9" style="font-size:10px;color:#0369a1;background:#f0f9ff;padding:4px 8px">休日出勤 計${toHHMM(holidayWorkTotal)} ／ 代休 計${toHHMM(daikyuTotal)}（代休残高 ${toHHMM(Math.max(0,holidayWorkTotal-daikyuTotal))}）</td></tr>`
-    const grossMins2 = totalMins + totalNakMins
-    const workCell2 = totalNakMins > 0
-        ? `<div style="font-size:10px;color:#6b7280">合計 ${toHHMM(grossMins2)}</div><div style="font-size:10px;color:#9a3412">中抜け −${toHHMM(totalNakMins)}</div><div style="font-weight:700;border-top:1px solid #d1d5db">差引 ${toHHMM(totalMins)}</div>`
+        rows += `<tr><td colspan="10" style="font-size:10px;color:#0369a1;background:#f0f9ff;padding:4px 8px">休日出勤 計${toHHMM(holidayWorkTotal)} ／ 代休 計${toHHMM(daikyuTotal)}（代休残高 ${toHHMM(Math.max(0,holidayWorkTotal-daikyuTotal))}）</td></tr>`
+    const deducTotal2 = totalNakMins + totalLate + totalEarly
+    const grossMins2 = totalMins + deducTotal2
+    const workCell2 = deducTotal2 > 0
+        ? `<div style="font-size:10px;color:#6b7280">合計 ${toHHMM(grossMins2)}</div>`
+          + (totalLate  > 0 ? `<div style="font-size:10px;color:#b91c1c">遅刻 −${toHHMM(totalLate)}</div>` : '')
+          + (totalEarly > 0 ? `<div style="font-size:10px;color:#b91c1c">早退 −${toHHMM(totalEarly)}</div>` : '')
+          + (totalNakMins > 0 ? `<div style="font-size:10px;color:#9a3412">中抜け −${toHHMM(totalNakMins)}</div>` : '')
+          + `<div style="font-weight:700;border-top:1px solid #d1d5db">差引 ${toHHMM(totalMins)}</div>`
         : toHHMM(totalMins)
     const nakTotalCell2 = totalNakMins > 0 ? `<span style="color:#9a3412;font-weight:600">−${toHHMM(totalNakMins)}</span>` : ''
-    rows += `<tr class="total-row"><td>合計</td><td>-</td><td>-</td><td>-</td><td>-</td><td>${workCell2}</td><td style="color:#b91c1c">${totalOt > 0 ? toHHMM(totalOt) : '-'}</td><td></td><td>${nakTotalCell2}</td></tr>`
+    const leTotalCell2 = (totalLate > 0 || totalEarly > 0)
+        ? `<span style="color:#b91c1c;font-weight:600">${totalLate>0?'遅刻−'+toHHMM(totalLate):''}${(totalLate>0&&totalEarly>0)?'<br>':''}${totalEarly>0?'早退−'+toHHMM(totalEarly):''}</span>`
+        : ''
+    rows += `<tr class="total-row"><td>合計</td><td>-</td><td>-</td><td>-</td><td>-</td><td>${workCell2}</td><td style="color:#b91c1c">${totalOt > 0 ? toHHMM(totalOt) : '-'}</td><td></td><td>${nakTotalCell2}</td><td>${leTotalCell2}</td></tr>`
 
     // page-break-inside:avoid → 1人が2ページに割れない。短い人は自動で同じページに詰まる
     return `<div class="emp-section" style="page-break-inside:avoid;break-inside:avoid;padding:0 0 10px;margin-bottom:14px;border-bottom:1px dashed #ccc">
         <div style="font-size:16px;font-weight:700;margin-bottom:4px">${emp.name}　月間個人記録</div>
         <div style="font-size:12px;color:#444;margin-bottom:8px">${year}年${mon}月11日 〜 ${nextYear}年${nextMon}月10日</div>
         <table>
-            <thead><tr><th>日付</th><th>出勤</th><th>休憩イン</th><th>休憩アウト</th><th>退勤</th><th>勤務時間</th><th style="color:#b91c1c">残業</th><th style="color:#9d174d">有給</th><th style="color:#9a3412">中抜け</th></tr></thead>
+            <thead><tr><th>日付</th><th>出勤</th><th>休憩イン</th><th>休憩アウト</th><th>退勤</th><th>勤務時間</th><th style="color:#b91c1c">残業</th><th style="color:#9d174d">有給</th><th style="color:#9a3412">中抜け</th><th style="color:#b91c1c">遅刻/早退</th></tr></thead>
             <tbody>${rows}</tbody>
         </table>
         ${buildMonthlyCarTable(carRecords)}
@@ -4070,6 +4232,31 @@ function calcMins(records, shiftType = '', name = '', earlyStart = null) {
 
 function toHHMM(mins) {
     return `${Math.floor(mins/60)}:${String(mins%60).padStart(2,'0')}`
+}
+
+// 勤務形態の所定終了（分）。遅刻・早退の算出に使う（開始＝workTimeRule の cap）
+function shiftEndMin(shiftType, name) {
+    const k = nameKey(name)
+    const PE = { '川平': { '午後': 17*60+30, '春夏': 16*60+30 }, '藤井': { '春夏': 16*60+30 }, '輪湖': { '午前': 14*60 }, '名取': { '春夏': 15*60 } }
+    if (PE[k] && PE[k][shiftType] != null) return PE[k][shiftType]
+    const DEF = { '日勤': 18*60, '午前': 13*60+30, '午後': 18*60, '変則': 17*60, '春夏': 16*60+30 }
+    return DEF[shiftType]
+}
+// 遅刻・早退（分）：出勤が所定開始より遅い＝遅刻、退勤が所定終了より早い＝早退。実働の勤務形態のみ対象
+function calcLateEarly(records, shiftType, name) {
+    const endMin = shiftEndMin(shiftType, name)
+    if (endMin == null) return { late: 0, early: 0 }
+    const rule = workTimeRule(shiftType, name)
+    const startMin = rule.capH * 60 + rule.capM
+    const sorted = [...records].sort((a,b) => new Date(a.timestamp)-new Date(b.timestamp))
+    const ci = sorted.find(r => r.type === 'clock_in')
+    const co = [...sorted].reverse().find(r => r.type === 'clock_out')
+    const toMin = t => { const d = new Date(t); return d.getHours()*60 + d.getMinutes() }
+    const span = Math.max(0, endMin - startMin)
+    let late = 0, early = 0
+    if (ci) { const m = toMin(ci.timestamp); if (m > startMin) late = Math.min(m - startMin, span) }
+    if (co) { const m = toMin(co.timestamp); if (m < endMin) early = Math.min(endMin - m, span) }
+    return { late, early }
 }
 
 // 残業時間（分）を計算（春夏16:30／川平17:30／藤井・標準18:00 以降）＋承認済みの早出残業

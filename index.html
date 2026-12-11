@@ -294,7 +294,7 @@
             </select>
             <div id="hours-row" style="display:none">
                 <label>⏰ 時間数</label>
-                <select id="req-hours">
+                <select id="req-hours" onchange="toggleJikanHalf()">
                     <option value="1">1時間</option>
                     <option value="2">2時間</option>
                     <option value="3">3時間</option>
@@ -305,6 +305,14 @@
                     <option value="8">8時間</option>
                 </select>
                 <div id="daikyu-note" style="display:none;background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:10px 12px;margin-top:8px;font-size:12px;color:#1e40af;line-height:1.7"></div>
+            </div>
+            <div id="jikan-half-row" style="display:none">
+                <label id="jikan-half-label">🕐 午前休 / 午後休</label>
+                <select id="req-half">
+                    <option value="AM">午前休</option>
+                    <option value="PM">午後休</option>
+                </select>
+                <div id="jikan5-note" style="display:none;background:#fef9c3;border:1px solid #fde68a;border-radius:10px;padding:8px 12px;margin-top:8px;font-size:12px;color:#92400e;line-height:1.6">5時間以上は終日扱いになるため、午前/午後の指定は不要です（時間数のみでOK）。下のコメント欄に理由を入力してください。</div>
             </div>
             <div id="nakamuke-row" style="display:none">
                 <label>🚶 外出した時間</label>
@@ -678,6 +686,21 @@ function toggleHours() {
         daikyuBalanceH = null
         fillHourOptions(8)
     }
+    toggleJikanHalf()
+}
+
+// 時間有給の「午前休/午後休」表示切替。5時間以上は終日扱いでAM/PM不要（時間数のみ）
+function toggleJikanHalf() {
+    const type = document.getElementById('req-type').value
+    const row  = document.getElementById('jikan-half-row')
+    if (!row) return
+    if (type !== '時間有給') { row.style.display = 'none'; return }
+    row.style.display = 'block'
+    const hours = parseInt(document.getElementById('req-hours').value) || 0
+    const big = hours >= 5
+    document.getElementById('req-half').style.display = big ? 'none' : ''
+    document.getElementById('jikan-half-label').style.display = big ? 'none' : ''
+    document.getElementById('jikan5-note').style.display = big ? 'block' : 'none'
 }
 
 // 時間数プルダウンを 1〜max時間 で作り直す
@@ -851,6 +874,12 @@ async function submitRequest() {
         const be = document.getElementById('nak-end').value
         if (!bs || !be) return alert('外出した時間と戻ってきた時間を入力してください')
         reason = JSON.stringify({ break_start: bs, break_end: be, comment: reason })
+    }
+    if (type === '時間有給') {
+        const big = hours >= 5
+        if (big && !reason.trim()) return alert('5時間以上の時間有給は、理由・コメントを入力してください')
+        const half = big ? '' : document.getElementById('req-half').value
+        reason = JSON.stringify({ half, note: reason })
     }
     try {
         await db.from('shift_requests').insert({
