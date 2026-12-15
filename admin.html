@@ -2818,15 +2818,21 @@ async function toggleWeekCapacity(weekStart, isSmall) {
             ? (row.teams_small ? String(row.teams_small).split(',') : teams.map(t => String(t.id)))
             : [])
         if (isSmall) set.add(teamId); else set.delete(teamId)
-        if (set.size === 0) {
-            await db.from('week_capacity').delete().eq('week_start', weekStart)
-        } else {
-            const teams_small = [...set].join(',')
-            if (row) await db.from('week_capacity').update({ teams_small }).eq('week_start', weekStart)
-            else     await db.from('week_capacity').insert({ week_start: weekStart, teams_small })
+        // UPDATEは使わず「一旦削除→必要なら追加」。元テーブルが insert/delete のみ許可でも動くように
+        await db.from('week_capacity').delete().eq('week_start', weekStart)
+        if (set.size > 0) {
+            const { error } = await db.from('week_capacity').insert({ week_start: weekStart, teams_small: [...set].join(',') })
+            if (error) throw error
         }
         loadAuditShifts()
-    } catch(e) { alert('エラー: ' + e.message); loadAuditShifts() }
+    } catch(e) {
+        if (/teams_small|column/i.test(e.message || '')) {
+            alert('「10人以下」を事業所ごとに保存する準備ができていません。\nSupabaseのSQL Editorで次を実行してください：\n\nalter table week_capacity add column if not exists teams_small text;')
+        } else {
+            alert('エラー: ' + e.message)
+        }
+        loadAuditShifts()
+    }
 }
 
 // 手動設定を解除して自動配置に戻す（青枠を消す）
