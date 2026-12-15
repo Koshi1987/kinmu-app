@@ -1759,8 +1759,13 @@ async function loadAuditShifts() {
         if (r.requested_type === '時間有給') jikanMap[`${r.employee_id}_${r.date}`] = { hours: r.requested_hours || 0, half: parseJikanHalf(r.reason) }
     }
     // 「10人以下」の週（チェックが入っている週だけ行が入る）
-    const { data: capData } = await db.from('week_capacity').select('week_start')
-    const smallWeeks = new Set((capData || []).map(r => r.week_start))
+    const { data: capData } = await db.from('week_capacity').select('week_start,teams_small')
+    // 事業所ごとの「10人以下」。teams_small（カンマ区切りの事業所id）が無い行はレガシー＝全事業所に適用
+    const smallWeeks = new Set()   // `${teamId}_${week_start}` が入っていれば その事業所はその週「10人以下」
+    for (const r of capData || []) {
+        const ids = r.teams_small ? String(r.teams_small).split(',') : teams.map(t => String(t.id))
+        for (const id of ids) smallWeeks.add(`${id}_${r.week_start}`)
+    }
     const attByKey = {}
     for (const r of attData || []) { const k = `${r.employee_id}_${r.date}`; (attByKey[k] = attByKey[k] || []).push(r) }
     const nakMinsByKey = {}
@@ -1899,7 +1904,7 @@ async function loadAuditShifts() {
             const w = wkMap[k]
             optAutoDays += w.auto.length
             if (!w.std) continue
-            const baseNeed  = smallWeeks.has(k) ? BASE_NEED_SMALL : BASE_NEED_BIG
+            const baseNeed  = smallWeeks.has(`${teamId}_${k}`) ? BASE_NEED_SMALL : BASE_NEED_BIG
             // ぎりぎり（⚠️）で止まらないよう、余裕分まで取りにいく
             const needKahai  = (baseNeed + KAHAI_STEP + PLACEMENT_BUFFER) * w.std
             const needSenmon = (baseNeed + KAHAI_STEP + SENMON_STEP + PLACEMENT_BUFFER) * w.std
@@ -2086,7 +2091,7 @@ async function loadAuditShifts() {
             let c = `<td style="position:sticky;left:0;background:#f8fafc;z-index:1;padding:4px 8px;font-size:11px;font-weight:700;color:#374151;white-space:nowrap;border-top:2px solid #cbd5e1">${lbl}<br><span style="font-size:9px;color:#9ca3af">児発管除く</span></td>`
             for (const { dow, ds, inMonth } of days) {
                 if (!inMonth) continue   // グリッドは今月分だけ
-                const need = (smallWeeks.has(weekKeyOf(ds)) ? BASE_NEED_SMALL : BASE_NEED_BIG)
+                const need = (smallWeeks.has(`${teamId}_${weekKeyOf(ds)}`) ? BASE_NEED_SMALL : BASE_NEED_BIG)
                 const n = dayCover[ds][half].length
                 if (!operatingSet.has(ds)) {
                     c += `<td style="background:#f9fafb;border:1px solid #f0f0f0;border-top:2px solid #cbd5e1"></td>`
@@ -2130,7 +2135,7 @@ async function loadAuditShifts() {
                 const offA = !WORKING_TYPES.includes(simpleAuditSt(ea, dow, ds)) || daikyuSet.has(`${ea.id}_${ds}`)
                 const offB = !WORKING_TYPES.includes(simpleAuditSt(eb, dow, ds)) || daikyuSet.has(`${eb.id}_${ds}`)
                 if (!(offA && offB)) continue
-                const need = smallWeeks.has(weekKeyOf(ds)) ? BASE_NEED_SMALL : BASE_NEED_BIG
+                const need = smallWeeks.has(`${teamId}_${weekKeyOf(ds)}`) ? BASE_NEED_SMALL : BASE_NEED_BIG
                 const am = dayCover[ds].am.length, pm = dayCover[ds].pm.length
                 if (am < need || pm < need) continue        // 不足＝下の赤バナーで報告
                 if (am > need && pm > need) continue        // 余裕あり＝警告不要
@@ -2294,7 +2299,7 @@ async function loadAuditShifts() {
                 stdHours += 8   // 春夏も8:30〜16:30の8時間勤務のため常に1人=8h/日
             }
             if (opDays === 0) continue
-            const isSmall  = smallWeeks.has(w.key)
+            const isSmall  = smallWeeks.has(`${teamId}_${w.key}`)
             const baseNeed = isSmall ? BASE_NEED_SMALL : BASE_NEED_BIG   // 基準配置（児発管除く）
             const needKahai  = baseNeed + KAHAI_STEP                     // 加配加算に必要な合計
             const needSenmon = baseNeed + KAHAI_STEP + SENMON_STEP       // 専門加算に必要な合計
@@ -2801,11 +2806,25 @@ async function setAuditShift(empId, date, value, tdEl) {
     loadAuditShifts()
 }
 
-// 週の利用者数「10人以下」チェックの保存／解除
+// 週の利用者数「10人以下」チェックの保存／解除（事業所ごと）
+//   1週=1行のまま、teams_small（カンマ区切りの事業所id）で「どの事業所が10人以下か」を持つ
 async function toggleWeekCapacity(weekStart, isSmall) {
+    const teamId = String(parseInt(document.getElementById('audit-team-filter').value))
     try {
-        if (isSmall) await db.from('week_capacity').insert({ week_start: weekStart })
-        else         await db.from('week_capacity').delete().eq('week_start', weekStart)
+        const { data: ex } = await db.from('week_capacity').select('*').eq('week_start', weekStart)
+        const row = ex && ex[0]
+        // 既存の小規模事業所の集合（teams_small 無しのレガシー行は全事業所扱い）
+        const set = new Set(row
+            ? (row.teams_small ? String(row.teams_small).split(',') : teams.map(t => String(t.id)))
+            : [])
+        if (isSmall) set.add(teamId); else set.delete(teamId)
+        if (set.size === 0) {
+            await db.from('week_capacity').delete().eq('week_start', weekStart)
+        } else {
+            const teams_small = [...set].join(',')
+            if (row) await db.from('week_capacity').update({ teams_small }).eq('week_start', weekStart)
+            else     await db.from('week_capacity').insert({ week_start: weekStart, teams_small })
+        }
         loadAuditShifts()
     } catch(e) { alert('エラー: ' + e.message); loadAuditShifts() }
 }
