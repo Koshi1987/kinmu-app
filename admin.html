@@ -1904,7 +1904,7 @@ async function loadAuditShifts() {
             const w = wkMap[k]
             optAutoDays += w.auto.length
             if (!w.std) continue
-            const baseNeed  = smallWeeks.has(`${teamId}_${k}`) ? BASE_NEED_SMALL : BASE_NEED_BIG
+            const baseNeed  = smallWeeks.has(`${teamId}_${(k >= from ? k : from)}`) ? BASE_NEED_SMALL : BASE_NEED_BIG
             // ぎりぎり（⚠️）で止まらないよう、余裕分まで取りにいく
             const needKahai  = (baseNeed + KAHAI_STEP + PLACEMENT_BUFFER) * w.std
             const needSenmon = (baseNeed + KAHAI_STEP + SENMON_STEP + PLACEMENT_BUFFER) * w.std
@@ -1995,7 +1995,7 @@ async function loadAuditShifts() {
             // 週次 人員チェック用：児発管を除く全職員の時間（予定）＋ 日ごとの午前・午後カバー
             if (countsForPlacement(emp.name)) {
                 const wk = weekKeyOf(ds)
-                weekAllPlan[wk] = (weekAllPlan[wk] || 0) + dayH
+                if (inMonth) weekAllPlan[wk] = (weekAllPlan[wk] || 0) + dayH   // 月マタギしない：自月の日だけ合計
                 if (COVER_AM.includes(effSt)) dayCover[ds].am.push(emp.name)
                 if (COVER_PM.includes(effSt)) dayCover[ds].pm.push(emp.name)
                 // 時間有給：2時間以下は在席（両方）、2h超はAM/PMの反対の半分だけ在席、5h以上は不在
@@ -2071,8 +2071,8 @@ async function loadAuditShifts() {
                 actualCum += regular   // 月の実績累計列は今月分だけ
                 if (inGroup) weekActual[wk] = (weekActual[wk] || 0) + regular
             }
-            // 週次の実績は月またぎの日も含める
-            if (countsForPlacement(emp.name)) weekAllActual[wk] = (weekAllActual[wk] || 0) + regular
+            // 週次の実績も月マタギしない：自月の日だけ
+            if (countsForPlacement(emp.name) && inMonth) weekAllActual[wk] = (weekAllActual[wk] || 0) + regular
         }
         if (inGroup) nonRegActual += actualCum
         cells += `<td style="background:#f0f9ff;text-align:center;font-size:11px;padding:3px 4px;font-weight:700;color:#0369a1">${actualCum > 0 ? actualCum.toFixed(1) + 'h' : '-'}</td>`
@@ -2091,7 +2091,7 @@ async function loadAuditShifts() {
             let c = `<td style="position:sticky;left:0;background:#f8fafc;z-index:1;padding:4px 8px;font-size:11px;font-weight:700;color:#374151;white-space:nowrap;border-top:2px solid #cbd5e1">${lbl}<br><span style="font-size:9px;color:#9ca3af">児発管除く</span></td>`
             for (const { dow, ds, inMonth } of days) {
                 if (!inMonth) continue   // グリッドは今月分だけ
-                const need = (smallWeeks.has(`${teamId}_${weekKeyOf(ds)}`) ? BASE_NEED_SMALL : BASE_NEED_BIG)
+                const need = (smallWeeks.has(`${teamId}_${(weekKeyOf(ds) >= from ? weekKeyOf(ds) : from)}`) ? BASE_NEED_SMALL : BASE_NEED_BIG)
                 const n = dayCover[ds][half].length
                 if (!operatingSet.has(ds)) {
                     c += `<td style="background:#f9fafb;border:1px solid #f0f0f0;border-top:2px solid #cbd5e1"></td>`
@@ -2135,7 +2135,7 @@ async function loadAuditShifts() {
                 const offA = !WORKING_TYPES.includes(simpleAuditSt(ea, dow, ds)) || daikyuSet.has(`${ea.id}_${ds}`)
                 const offB = !WORKING_TYPES.includes(simpleAuditSt(eb, dow, ds)) || daikyuSet.has(`${eb.id}_${ds}`)
                 if (!(offA && offB)) continue
-                const need = smallWeeks.has(`${teamId}_${weekKeyOf(ds)}`) ? BASE_NEED_SMALL : BASE_NEED_BIG
+                const need = smallWeeks.has(`${teamId}_${(weekKeyOf(ds) >= from ? weekKeyOf(ds) : from)}`) ? BASE_NEED_SMALL : BASE_NEED_BIG
                 const am = dayCover[ds].am.length, pm = dayCover[ds].pm.length
                 if (am < need || pm < need) continue        // 不足＝下の赤バナーで報告
                 if (am > need && pm > need) continue        // 余裕あり＝警告不要
@@ -2295,11 +2295,13 @@ async function loadAuditShifts() {
             let opDays = 0, stdHours = 0
             for (const { dow, ds } of w.days) {
                 if (!operatingSet.has(ds)) continue          // 土日祝・お盆などの休業日は営業日に数えない
+                if (ds < from || ds > to) continue           // 月マタギしない：自月の日だけで計算
                 opDays++
                 stdHours += 8   // 春夏も8:30〜16:30の8時間勤務のため常に1人=8h/日
             }
             if (opDays === 0) continue
-            const isSmall  = smallWeeks.has(`${teamId}_${w.key}`)
+            const inMonthKey = (w.key >= from) ? w.key : from   // 月マタギしない用のキー（またぐ週は月初日）。月ごと・事業所ごとに保存
+            const isSmall  = smallWeeks.has(`${teamId}_${inMonthKey}`)
             const baseNeed = isSmall ? BASE_NEED_SMALL : BASE_NEED_BIG   // 基準配置（児発管除く）
             const needKahai  = baseNeed + KAHAI_STEP                     // 加配加算に必要な合計
             const needSenmon = baseNeed + KAHAI_STEP + SENMON_STEP       // 専門加算に必要な合計
@@ -2354,8 +2356,10 @@ async function loadAuditShifts() {
                     <div style="font-size:9px;color:#cbd5e1">必要${need.toFixed(2)}</div>
                 </td>`
             }
-            const wEnd = w.days[w.days.length - 1].ds
-            const lbl = `${w.key.slice(5).replace('-','/')}〜${wEnd.slice(5).replace('-','/')}`
+            const inMonthDays = w.days.filter(d => d.ds >= from && d.ds <= to).map(d => d.ds)
+            const wStart = inMonthDays[0] || w.key
+            const wEnd   = inMonthDays[inMonthDays.length - 1] || w.days[w.days.length - 1].ds
+            const lbl = `${wStart.slice(5).replace('-','/')}〜${wEnd.slice(5).replace('-','/')}`
             const harunatsuDay = w.days.find(d => isHarunatsuPeriod(d.ds))
             const harunatsu = !!harunatsuDay
             const harunatsuLbl = harunatsuDay ? harunatsuLabelOf(harunatsuDay.ds) : ''
@@ -2372,10 +2376,10 @@ async function loadAuditShifts() {
                 }
             }
             wRows += `<tr style="border-bottom:1px solid #e5e7eb;${partial?'background:#fafafa':''}">
-                <td style="padding:5px 8px;font-size:12px;font-weight:600;white-space:nowrap">${lbl}${harunatsu?'<br><span style="font-size:9px;color:#0369a1">'+harunatsuLbl+'</span>':''}${crossMonth?'<br><span style="font-size:9px;color:#9ca3af">↔ 月またぎ（前後の月と共通）</span>':''}</td>
+                <td style="padding:5px 8px;font-size:12px;font-weight:600;white-space:nowrap">${lbl}${harunatsu?'<br><span style="font-size:9px;color:#0369a1">'+harunatsuLbl+'</span>':''}${crossMonth?'<br><span style="font-size:9px;color:#9ca3af">この月の分のみ</span>':''}</td>
                 <td style="padding:5px 8px;text-align:center">
                     <label style="font-size:11px;cursor:pointer;white-space:nowrap">
-                        <input type="checkbox" ${isSmall?'checked':''} onchange="toggleWeekCapacity('${w.key}',this.checked)" style="cursor:pointer"> 10人以下
+                        <input type="checkbox" ${isSmall?'checked':''} onchange="toggleWeekCapacity('${inMonthKey}',this.checked)" style="cursor:pointer"> 10人以下
                     </label>
                 </td>
                 <td style="padding:5px 6px;font-size:11px;text-align:center;color:#6b7280;white-space:nowrap">営業${opDays}日<br>1人=${stdHours}h</td>
