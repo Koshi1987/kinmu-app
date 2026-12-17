@@ -1916,8 +1916,8 @@ async function loadAuditShifts() {
             const deficit = target - base
             let n = (deficit > 0 && perNik > 0) ? Math.ceil(deficit / perNik) : 0
             // 全部日勤にしたときに、①加算ラインそのもの ②余裕込みライン のどちらに届かないか
-            const lineKahai = (baseNeed + KAHAI_STEP) * w.std
-            const shortLine = Math.max(0, (lineKahai - maxReach) / w.std)   // 0より大きい＝加配が取れない
+            const lineKahai = baseNeed * w.std   // 加配は基準さえ満たせば「5年未満」ランクで取れる＝ここが床
+            const shortLine = Math.max(0, (lineKahai - maxReach) / w.std)   // 0より大きい＝加配が全く取れない
             const shortBuf  = Math.max(0, (target    - maxReach) / w.std)   // 0より大きい＝余裕が足りない
             if (n > w.auto.length) n = w.auto.length
             // 週内で日を選ぶ（相方が休む日を優先 → 残りは週内に均等分散）
@@ -2290,6 +2290,14 @@ async function loadAuditShifts() {
             w.days.push({ dow, ds })
         }
         let wRows = '', evaluated = 0; missWarn = []
+        // 週ごとの「基準配置（頭数）が足りない日があるか」。午前・午後とも、児発管を除いて必要人数(2/3)が要る＝絶対条件
+        const shortBaseWeeks = new Set()
+        for (const { ds, inMonth } of days) {
+            if (!inMonth || !operatingSet.has(ds)) continue
+            const dk = (weekKeyOf(ds) >= from) ? weekKeyOf(ds) : from
+            const need = smallWeeks.has(`${teamId}_${dk}`) ? BASE_NEED_SMALL : BASE_NEED_BIG
+            if (dayCover[ds].am.length < need || dayCover[ds].pm.length < need) shortBaseWeeks.add(dk)
+        }
         for (const w of weeks) {
             // その週の営業日（平日−祝日、月内の日のみ）と週の基準時間
             let opDays = 0, stdHours = 0
@@ -2356,6 +2364,14 @@ async function loadAuditShifts() {
                     <div style="font-size:9px;color:#cbd5e1">必要${need.toFixed(2)}</div>
                 </td>`
             }
+            // ①基準配置（頭数・絶対）：午前・午後とも必要人数がいるか。FTEではなく実際の頭数で判定
+            const baseCell = () => {
+                const ok = !shortBaseWeeks.has(inMonthKey)
+                return `<td title="基準配置（頭数・絶対）：児発管を除き ${baseNeed}名/日。午前・午後とも必要。${ok ? '満たしています' : '足りない日があります（下の日別の赤セル・バナー参照）'}" style="padding:5px 6px;text-align:center;white-space:nowrap;border-left:1px solid #eef2ff;cursor:help">
+                    <div style="font-size:14px;font-weight:800;color:${ok ? '#15803d' : '#dc2626'}">${ok ? '✅' : '🚨'}</div>
+                    <div style="font-size:9px;color:#9ca3af">${baseNeed}名/日</div>
+                </td>`
+            }
             const inMonthDays = w.days.filter(d => d.ds >= from && d.ds <= to).map(d => d.ds)
             const wStart = inMonthDays[0] || w.key
             const wEnd   = inMonthDays[inMonthDays.length - 1] || w.days[w.days.length - 1].ds
@@ -2366,8 +2382,9 @@ async function loadAuditShifts() {
             // 取りこぼしチェック：到来済みの週で加配が取れていない週を集める（専門は「取れたら取る」なので対象外）
             if (!futureWk) {
                 evaluated++
-                const kahaiPlanNG = planFTE < needKahai
-                const kahaiActNG  = !ongoingWk && actualFTE < needKahai
+                // 真の取りこぼし＝常勤換算が基準人数に届かず、加配が「5年未満」ランクすら取れない週
+                const kahaiPlanNG = planFTE < baseNeed
+                const kahaiActNG  = !ongoingWk && actualFTE < baseNeed
                 if (kahaiPlanNG || kahaiActNG) {
                     const tags = []
                     if (kahaiPlanNG) tags.push('予定')
@@ -2387,7 +2404,7 @@ async function loadAuditShifts() {
                     <div style="font-size:13px;font-weight:800;color:#374151">予定 ${planFTE.toFixed(2)}人</div>
                     <div style="font-size:13px;font-weight:800;color:${futureWk?'#9ca3af':'#0369a1'}">実績 ${futureWk?'－':actualFTE.toFixed(2)+'人'+(ongoingWk?'<span style="font-size:9px;color:#9ca3af">(途中)</span>':'')}</div>
                 </td>
-                ${cell(baseNeed,'①基準配置')}${cell(needKahai,'②児童指導員等加配加算')}${cell(needSenmon,'③専門的支援体制加算', !teamTakesSenmon)}
+                ${baseCell()}${cell(baseNeed,'②加配加算（常勤専従5年未満）')}${cell(needKahai,'③加配加算（常勤専従5年以上）')}${cell(needSenmon,'④専門的支援体制加算', !teamTakesSenmon)}
                 ${(() => {
                     // 貯金時間セル：予定（組んだシフト）と実績（実際の打刻）の両方の余裕を表示する
                     if (partial) return `<td style="padding:5px 6px;text-align:center;background:#fffdf5;border-left:2px solid #fde68a;color:#9ca3af;font-size:11px">－</td>`
@@ -2421,7 +2438,7 @@ async function loadAuditShifts() {
             : missWarn.length
             ? `<div style="background:#fef2f2;border:2px solid #dc2626;border-radius:10px;padding:10px 14px;margin-bottom:12px">
                  <div style="font-size:13px;font-weight:800;color:#dc2626">🚨 加配加算の取りこぼし注意（${teamKey}）</div>
-                 <div style="font-size:12px;color:#991b1b;line-height:1.7;margin-top:3px">到来済みの週のうち、次の週は<b>加配加算のラインに届いていません</b>：<br><b>${missWarn.join('　/　')}</b><br>
+                 <div style="font-size:12px;color:#991b1b;line-height:1.7;margin-top:3px">到来済みの週のうち、次の週は<b>加配加算が取れていません（常勤専従5年未満のランクも届かない）</b>：<br><b>${missWarn.join('　/　')}</b><br>
                  <span style="font-size:11px;color:#b45309">※「予定」＝組んだシフト、「実績」＝実際の打刻。実績が届かない週はシフト調整・打刻もれ確認を。専門加算は「取れたら取る」なのでここでは警告しません。</span></div>
                </div>`
             : `<div style="background:#f0fdf4;border:1px solid #86efac;border-radius:10px;padding:8px 14px;margin-bottom:12px">
@@ -2431,7 +2448,7 @@ async function loadAuditShifts() {
             <div style="font-size:14px;font-weight:700;color:#374151;margin-bottom:4px">📅 週次 人員チェック（${teamKey}）</div>
             ${missBox}
             <div style="font-size:11px;color:#6b7280;margin-bottom:8px;line-height:1.8">
-                児発管を除く全職員の常勤換算を積み上げ、<b>①基準配置 → ②児童指導員等加配加算(+1人) → ③専門的支援体制加算(+1人)</b> の順に満たします。<br>
+                <b>①基準配置（頭数・絶対）</b>を午前・午後とも満たしたうえで、児発管を除く全職員の常勤換算で、<b>基準人数 → ②加配加算(常勤専従5年未満)</b>、<b>基準+1人 → ③加配加算(常勤専従5年以上)</b>、<b>基準+2人 → ④専門的支援体制加算</b> の順にランクが上がります（基準さえ満たせば、まず「5年未満」で加配が取れます）。<br>
                 1常勤＝1日 <b>8時間</b>（春夏も8:30〜16:30の8時間勤務）× その週の営業日数。「10人以下」にチェックすると基準配置が${BASE_NEED_SMALL}名（通常は${BASE_NEED_BIG}名）になります。<br>
                 各欄の数字は<b>必要数に対する過不足</b>（プラスなら余裕、マイナスなら不足）。
                 <span style="color:#15803d;font-weight:700">✅ 余裕あり</span>
@@ -2440,7 +2457,7 @@ async function loadAuditShifts() {
                 ${role.kahai ? `${role.base ? `基準配置：<b>${role.base}</b>／` : ''}加配の担い手：<b>${role.kahai}</b>／専門の担い手：<b>${role.senmon}</b><br>` : ''}
                 <b style="color:${teamTakesSenmon ? '#15803d' : '#b45309'}">この事業所の方針：加配加算は取る${teamTakesSenmon ? '／専門的支援体制加算も取る' : '／専門的支援体制加算は<u>狙わない</u>（③欄は参考表示）'}</b><br>
                 <b style="color:#92400e">🐷 貯金時間</b>＝${teamTakesSenmon ? '専門' : '加配'}加算を維持したまま<b>早上がり・欠勤で減らせる残り時間</b>です。「今日は○時間早く上がってOK」の判断に使えます（プラスのうちは加算を維持）。<b>予定</b>＝組んだシフト上の余裕、<b>実績</b>＝実際の打刻での余裕。<u>予定がプラスでも、非常勤の中抜けや早退で実働が減ると実績はマイナスになることがあります</u>（<b>常勤</b>は月単位の契約時間で換算するため、中抜け・早退・遅刻は控除せず予定どおりの勤務時間で算入します。産休・育休・療休など長期休は手動で「休」にして外します／所長確認）。<br>
-                <span style="color:#9ca3af">※月をまたぐ週（↔印）も前後の月の日を含めて計算しています。同じ週は前後どちらの月のタブでも同じ結果が出ます。</span>
+                <span style="color:#9ca3af">※月をまたぐ週は<b>月マタギしません</b>。各月タブでは、その月の日だけで計算します（例：11/30〜12/4の週は、12月タブでは12/1〜12/4で計算）。「10人以下」も月ごと・事業所ごとに保存されます。</span>
             </div>
             <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;background:white;border-radius:8px">
                 <thead><tr style="background:#eef2ff">
@@ -2448,9 +2465,10 @@ async function loadAuditShifts() {
                     <th style="padding:6px 8px;font-size:11px;color:#374151">利用者</th>
                     <th style="padding:6px 8px;font-size:11px;color:#374151">週の基準</th>
                     <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">常勤換算<br>合計</th>
-                    <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">①基準配置<br><span style="font-size:9px;color:#6b7280">10人以下${BASE_NEED_SMALL}名／11人以上${BASE_NEED_BIG}名</span></th>
-                    <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">②児童指導員等<br>加配加算</th>
-                    <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">③専門的支援<br>体制加算</th>
+                    <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">①基準配置<br><span style="font-size:9px;color:#dc2626">頭数・絶対</span><br><span style="font-size:9px;color:#6b7280">10人以下${BASE_NEED_SMALL}名／11人以上${BASE_NEED_BIG}名</span></th>
+                    <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">②加配加算<br>常勤専従<br><span style="font-size:9px;color:#6b7280">5年未満</span></th>
+                    <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">③加配加算<br>常勤専従<br><span style="font-size:9px;color:#6b7280">5年以上</span></th>
+                    <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">④専門的支援<br>体制加算</th>
                     <th style="padding:6px 8px;font-size:11px;color:#92400e;white-space:nowrap;background:#fffdf5">🐷 早上がり<br>貯金時間</th>
                 </tr></thead>
                 <tbody>${wRows}</tbody>
