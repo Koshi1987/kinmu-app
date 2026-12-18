@@ -2115,58 +2115,57 @@ async function loadAuditShifts() {
             c += `<td style="background:#f8fafc;border-top:2px solid #cbd5e1"></td><td style="background:#f8fafc;border-top:2px solid #cbd5e1"></td>`
             rows += `<tr>${c}</tr>`
         }
-        // 専門加算：多機能型は「その日の合算人数（午前＋午後の実人数、児発管除く）」が基準＋2 ＆ 担い手が出勤していれば取れる（◎）。
-        // 「あと1人(▲)」の日は、同じ週に“人が余っている日(基準+3以上)”があれば、そこから1人まわして◎にできる（▲★）
+        // 専門加算（別々モデル・方式確認中）：午前(児発)と午後(放デイ)を分けて判定。
+        //   その半日が基準+2 ＆ その半日に担い手が出勤 →◎。半日=基準+1＆担い手 →▲。同じ週にその半日の余り日があれば ▲★（回せば◎）。
+        //   午後の担い手は、名取が変則勤務で午後にいる日だけ自動的に該当（藤沢は午前のみ）。
         {
             const carrierLbl = senmonCarriers.join('・') || '担い手'
-            const dayTotal = ds => new Set([...dayCover[ds].am, ...dayCover[ds].pm]).size   // その日の合算人数（実人数）
-            // 先に全営業日を走査し、週ごとに「余っている日」を集める
-            const weekSpareDates = {}
+            const mdy = x => x.slice(5).replace('-','/')
+            // 半日ごとに「余っている日(基準+3以上)」を週別に集める
+            const weekSpare = { am: {}, pm: {} }
             for (const { ds, inMonth } of days) {
                 if (!inMonth || !operatingSet.has(ds)) continue
                 const base = (smallWeeks.has(`${teamId}_${(weekKeyOf(ds) >= from ? weekKeyOf(ds) : from)}`) ? BASE_NEED_SMALL : BASE_NEED_BIG)
                 const sNeed = base + KAHAI_STEP + SENMON_STEP
-                if (dayCover[ds].am.length >= base && dayCover[ds].pm.length >= base && dayTotal(ds) >= sNeed + 1) {
-                    const wk = (weekKeyOf(ds) >= from ? weekKeyOf(ds) : from)
-                    ;(weekSpareDates[wk] = weekSpareDates[wk] || []).push(ds)
-                }
+                const wk = (weekKeyOf(ds) >= from ? weekKeyOf(ds) : from)
+                for (const hf of ['am','pm']) if (dayCover[ds][hf].length >= sNeed + 1) (weekSpare[hf][wk] = weekSpare[hf][wk] || []).push(ds)
             }
-            const spareSourcesFor = ds => { const wk = (weekKeyOf(ds) >= from ? weekKeyOf(ds) : from); return (weekSpareDates[wk] || []).filter(s => s !== ds) }
-            const mdy = x => x.slice(5).replace('-','/')
+            const spareSrc = (hf, ds) => { const wk = (weekKeyOf(ds) >= from ? weekKeyOf(ds) : from); return (weekSpare[hf][wk] || []).filter(s => s !== ds) }
+            const carrierInHalf = (ds, hf) => { const present = new Set(dayCover[ds][hf].map(nameKey)); return senmonCarriers.filter(c => present.has(c)) }
 
-            let c = `<td style="position:sticky;left:0;background:#fffdf5;z-index:1;padding:4px 8px;font-size:11px;font-weight:700;color:#92400e;white-space:nowrap">専門加算<br><span style="font-size:9px;color:#b45309">合算+2＆担い手</span></td>`
-            for (const { ds, inMonth } of days) {
-                if (!inMonth) continue
-                if (!operatingSet.has(ds)) { c += `<td style="background:#f9fafb;border:1px solid #f0f0f0"></td>`; continue }
-                const base = (smallWeeks.has(`${teamId}_${(weekKeyOf(ds) >= from ? weekKeyOf(ds) : from)}`) ? BASE_NEED_SMALL : BASE_NEED_BIG)
-                const sNeed = base + KAHAI_STEP + SENMON_STEP   // 基準＋2
-                const amN = dayCover[ds].am.length, pmN = dayCover[ds].pm.length
-                const tot = dayTotal(ds)                               // その日の合算人数（実人数）
-                const baseOk = amN >= base && pmN >= base              // 基準配置は午前・午後とも必要（安全・絶対）
-                const headOk = baseOk && tot >= sNeed                  // 合算で基準＋2
-                const carriers = carrierOnDay(ds)                      // その日出勤している担い手
-                const hasCarrier = carriers.length > 0
-                const ok = headOk && hasCarrier                        // 専門が取れる
-                const carrierBlocked = headOk && !hasCarrier           // 合算は足りるが担い手が休み＝取れない
-                const reach = baseOk && tot === sNeed - 1 && hasCarrier // あと1人で専門（担い手は居る）
-                const spare = baseOk && tot >= sNeed + 1                // 1人動かしても専門を保てる
-                const sources = reach ? spareSourcesFor(ds) : []
-                const movable = sources.length > 0                     // ▲だが、回せば◎にできる
-                let mark, bg, col
-                if (!baseOk) { mark = '―'; bg = '#f9fafb'; col = '#9ca3af' }
-                else if (ok) { mark = '◎'; bg = '#dcfce7'; col = '#15803d' }
-                else if (carrierBlocked) { mark = '担休'; bg = '#fee2e2'; col = '#b91c1c' }
-                else if (reach && movable) { mark = '▲★'; bg = '#dbeafe'; col = '#1d4ed8' }
-                else if (reach) { mark = '▲'; bg = '#fef9c3'; col = '#b45309' }
-                else { mark = '—'; bg = '#ffffff'; col = '#d1d5db' }
-                senmonDays.push({ ds, amN, pmN, tot, base, sNeed, ok, reach, spare, carrierBlocked, hasCarrier, movable, sources })
-                const carrierNote = hasCarrier ? `担い手：${carriers.join('・')} 出勤` : `担い手（${carrierLbl}）は休み`
-                const moveNote = movable ? ` ★余っている ${sources.map(mdy).join('・')} から1人まわせば◎にできます` : ''
-                c += `<td style="background:${bg};color:${col};text-align:center;font-size:${(mark==='担休'||mark==='▲★')?'10':'12'}px;font-weight:800;padding:3px 1px;border:1px solid #f0f0f0${spare&&!reach?';box-shadow:inset 0 0 0 2px #22c55e':''}"
-                        title="専門は『その日の合算人数（午前＋午後の実人数）が基準＋2＝${sNeed}名』かつ『担い手が出勤』で取れます。この日：合算${tot}名（午前${amN}・午後${pmN}）／${carrierNote}。${!baseOk?'基準配置が割れています（午前・午後とも必要）':ok?'◎ 専門が取れます':carrierBlocked?'合算は足りますが担い手が休みで取れません':reach?('▲ あと1人で専門（まだ取れません）'+moveNote):'専門まで届きません'}${spare&&!reach?'（この日は1人まわす余裕あり）':''}">${mark}</td>`
+            const renderHalfRow = (hf, label, svc) => {
+                let c = `<td style="position:sticky;left:0;background:#fffdf5;z-index:1;padding:4px 8px;font-size:11px;font-weight:700;color:#92400e;white-space:nowrap">専門 ${label}<br><span style="font-size:9px;color:#b45309">${svc}・基準+2 ※確認中</span></td>`
+                for (const { ds, inMonth } of days) {
+                    if (!inMonth) continue
+                    if (!operatingSet.has(ds)) { c += `<td style="background:#f9fafb;border:1px solid #f0f0f0"></td>`; continue }
+                    const base = (smallWeeks.has(`${teamId}_${(weekKeyOf(ds) >= from ? weekKeyOf(ds) : from)}`) ? BASE_NEED_SMALL : BASE_NEED_BIG)
+                    const sNeed = base + KAHAI_STEP + SENMON_STEP
+                    const n = dayCover[ds][hf].length
+                    const carriers = carrierInHalf(ds, hf)
+                    const hasCarrier = carriers.length > 0
+                    const ok = n >= sNeed && hasCarrier
+                    const carrierBlocked = n >= sNeed && !hasCarrier
+                    const reach = n === sNeed - 1 && hasCarrier
+                    const spare = n >= sNeed + 1
+                    const sources = reach ? spareSrc(hf, ds) : []
+                    const movable = sources.length > 0
+                    let mark, bg, col
+                    if (ok) { mark = '◎'; bg = '#dcfce7'; col = '#15803d' }
+                    else if (carrierBlocked) { mark = '担休'; bg = '#fee2e2'; col = '#b91c1c' }
+                    else if (reach && movable) { mark = '▲★'; bg = '#dbeafe'; col = '#1d4ed8' }
+                    else if (reach) { mark = '▲'; bg = '#fef9c3'; col = '#b45309' }
+                    else { mark = '—'; bg = '#ffffff'; col = '#d1d5db' }
+                    senmonDays.push({ ds, half: hf, label, svc, n, sNeed, ok, reach, spare, carrierBlocked, hasCarrier, movable, sources })
+                    const carrierNote = hasCarrier ? `担い手：${carriers.join('・')} 出勤` : `担い手（${carrierLbl}）が${label}にいない`
+                    const moveNote = movable ? ` ★余っている ${sources.map(mdy).join('・')} の${label}から1人まわせば◎` : ''
+                    c += `<td style="background:${bg};color:${col};text-align:center;font-size:${(mark==='担休'||mark==='▲★')?'10':'12'}px;font-weight:800;padding:3px 1px;border:1px solid #f0f0f0${spare&&!reach?';box-shadow:inset 0 0 0 2px #22c55e':''}"
+                            title="${svc}の専門：${label}が基準+2=${sNeed}名 かつ 担い手が${label}に出勤 で取れます。この日の${label}：${n}名／${carrierNote}。${ok?'◎ 取れます':carrierBlocked?('人数は足りますが担い手が'+label+'にいません'):reach?('▲ あと1人（まだ取れません）'+moveNote):'届きません'}${spare&&!reach?('（'+label+'に1人まわす余裕あり）'):''}">${mark}</td>`
+                }
+                c += `<td style="background:#fffdf5"></td><td style="background:#fffdf5"></td>`
+                rows += `<tr>${c}</tr>`
             }
-            c += `<td style="background:#fffdf5"></td><td style="background:#fffdf5"></td>`
-            rows += `<tr>${c}</tr>`
+            renderHalfRow('am', '午前', '児発')
+            renderHalfRow('pm', '午後', '放デイ')
         }
     }
     // 勤務時間の凡例
@@ -2194,28 +2193,27 @@ async function loadAuditShifts() {
         const carrierLbl = senmonCarriers.join('・') || '担い手'
         const moveTips = []     // ★ まわせば取れる
         const needTips = []     // あと1人だが余っている日が無い
-        const blockedTips = []  // 担い手が休み
+        const blockedTips = []  // 担い手が居ない
         let okCount = 0
         for (const wk of Object.keys(byWeek).sort()) {
             const ds = byWeek[wk]
             okCount += ds.filter(d => d.ok).length
-            const blockedDays = ds.filter(d => d.carrierBlocked)
-            if (blockedDays.length) {
-                blockedTips.push(`<b>${blockedDays.map(d => fmt(d.ds)).join('・')}</b> は頭数は足りますが、専門の担い手（<b>${carrierLbl}</b>）が<b>休み</b>のため取れません。担い手の出勤日に調整できれば取れます。`)
+            for (const d of ds.filter(d => d.carrierBlocked)) {
+                blockedTips.push(`<b>${fmt(d.ds)} ${d.label}（${d.svc}）</b> は人数は足りますが、担い手が<b>${d.label}にいない</b>ため取れません。担い手が${d.label}に出る日に調整できれば取れます。`)
             }
             for (const d of ds.filter(d => d.reach)) {
                 if (d.movable) {
-                    moveTips.push(`<b>★ ${fmt(d.ds)}</b>：余っている <b>${d.sources.map(fmt).join('・')}</b> から1人まわせば、<b>専門が取れます（◎）</b>。`)
+                    moveTips.push(`<b>★ ${fmt(d.ds)} ${d.label}（${d.svc}）</b>：余っている <b>${d.sources.map(fmt).join('・')}</b> の${d.label}から1人まわせば、<b>専門が取れます（◎）</b>。`)
                 } else {
-                    needTips.push(`<b>${fmt(d.ds)}</b> はあと1人で専門。同じ週に余っている日が無いので、休みの調整や応援で1人増やせないか検討を。`)
+                    needTips.push(`<b>${fmt(d.ds)} ${d.label}（${d.svc}）</b> はあと1人で専門。同じ週に${d.label}の余っている日が無いので、休みの調整や応援を検討。`)
                 }
             }
         }
         const allTips = [...moveTips, ...needTips, ...blockedTips]
         if (allTips.length) {
             dailyHtml += `<div style="border:2px solid #22c55e;background:#f0fdf4;border-radius:10px;padding:10px 12px;margin-bottom:12px">
-                <div style="font-size:13px;font-weight:800;color:#15803d">🔀 専門加算の組み替えヒント（${teamLabel}）</div>
-                <div style="font-size:11px;color:#166534;margin:4px 0 6px;line-height:1.5">下の「専門加算」行：<b>◎</b>取れる／<b style="color:#1d4ed8">▲★</b>まわせば取れる／<b>▲</b>あと1人／<b>担休</b>＝担い手休み／<b>緑枠</b>＝余っている日</div>
+                <div style="font-size:13px;font-weight:800;color:#15803d">🔀 専門加算の組み替えヒント（${teamLabel}）<span style="font-size:10px;color:#b45309;font-weight:700">※数え方は確認中</span></div>
+                <div style="font-size:11px;color:#166534;margin:4px 0 6px;line-height:1.5">午前(児発)・午後(放デイ)を分けて判定。<b>◎</b>取れる／<b style="color:#1d4ed8">▲★</b>まわせば取れる／<b>▲</b>あと1人／<b>担休</b>＝担い手が不在／<b>緑枠</b>＝余っている日</div>
                 <ul style="margin:0;padding-left:18px;font-size:12px;color:#166534;line-height:1.7">${allTips.map(t => `<li>${t}</li>`).join('')}</ul>
             </div>`
         } else if (okCount) {
@@ -2487,33 +2485,32 @@ async function loadAuditShifts() {
                     <div style="font-size:9px;font-weight:700;color:${c}">${t}</div>
                 </td>`
             }
-            // ③専門的支援体制加算：多機能型の合算。「その日の合算人数（午前＋午後の実人数）が基準＋2」の日だけ、日ごとに取れる。
+            // ③専門的支援体制加算（別々モデル・方式確認中）：児発(午前)・放デイ(午後)を分け、各半日が基準＋2＆その半日に担い手が出勤の日を数える。
             const senmonCell = () => {
-                let okDays = 0, blockedDays = 0, opN = 0
                 const sNeed = baseNeed + KAHAI_STEP + SENMON_STEP
-                const reachDates = [], spareDates = []
-                for (const { ds } of w.days) {
-                    if (!operatingSet.has(ds) || ds < from || ds > to) continue
-                    opN++
-                    const amN = dayCover[ds].am.length, pmN = dayCover[ds].pm.length
-                    const baseOk = amN >= baseNeed && pmN >= baseNeed
-                    const tot = new Set([...dayCover[ds].am, ...dayCover[ds].pm]).size   // 合算人数
-                    const hasCarrier = carrierOnDay(ds).length > 0
-                    if (baseOk && tot >= sNeed && hasCarrier) okDays++
-                    else if (baseOk && tot >= sNeed && !hasCarrier) blockedDays++
-                    else if (baseOk && tot === sNeed - 1 && hasCarrier) reachDates.push(ds)
-                    if (baseOk && tot >= sNeed + 1) spareDates.push(ds)
+                let opN = 0; for (const { ds } of w.days) if (operatingSet.has(ds) && ds >= from && ds <= to) opN++
+                const half = hf => {
+                    let ok = 0, blocked = 0; const reach = [], spare = []
+                    for (const { ds } of w.days) {
+                        if (!operatingSet.has(ds) || ds < from || ds > to) continue
+                        const n = dayCover[ds][hf].length
+                        const present = new Set(dayCover[ds][hf].map(nameKey))
+                        const hc = senmonCarriers.some(c => present.has(c))
+                        if (n >= sNeed && hc) ok++
+                        else if (n >= sNeed && !hc) blocked++
+                        else if (n === sNeed - 1 && hc) reach.push(ds)
+                        if (n >= sNeed + 1) spare.push(ds)
+                    }
+                    return { ok, reach: reach.length, movable: reach.filter(r => spare.some(s => s !== r)).length, blocked }
                 }
-                const movableDays = reachDates.filter(r => spareDates.some(s => s !== r)).length
-                const reachDays = reachDates.length
-                const col = opN && okDays === opN ? '#15803d' : okDays > 0 ? '#b45309' : '#9ca3af'
-                const sub = movableDays ? `<div style="font-size:10px;font-weight:700;color:#1d4ed8">★まわせば +${movableDays}日</div>`
-                          : blockedDays ? `<div style="font-size:10px;font-weight:700;color:#b91c1c">担休 ${blockedDays}日</div>`
-                          : reachDays ? `<div style="font-size:10px;font-weight:700;color:#b45309">▲あと1人 ${reachDays}日</div>`
-                          : `<div style="font-size:9px;color:#cbd5e1">合算+2＆担い手</div>`
-                return `<td title="専門的支援体制加算は『その日の合算人数（午前＋午後の実人数）が基準＋2＝${sNeed}名』かつ『担い手（${senmonCarriers.join('・')||'—'}）が出勤』の日だけ、日ごとに取れます（多機能型の合算）。この週：営業${opN}日中 ${okDays}日が取得可／あと1人 ${reachDays}日（うち★まわせば取れる ${movableDays}日）／担い手休みで取れない ${blockedDays}日。組み替えヒントは日別表示の上に出ます。" style="padding:5px 6px;text-align:center;white-space:nowrap;border-left:1px solid #eef2ff;cursor:help">
-                    <div style="font-size:13px;font-weight:800;color:${col}">◎ ${okDays}<span style="font-size:10px;color:#9ca3af;font-weight:600">/${opN}日</span></div>
-                    ${sub}
+                const a = half('am'), p = half('pm')
+                const line = (lbl, r) => {
+                    const extra = r.movable ? `<span style="color:#1d4ed8">★+${r.movable}</span>` : r.reach ? `<span style="color:#b45309">▲${r.reach}</span>` : r.blocked ? `<span style="color:#b91c1c">担${r.blocked}</span>` : ''
+                    return `<div style="font-size:11px;font-weight:800;color:${r.ok?'#15803d':'#9ca3af'}">${lbl} ◎${r.ok}<span style="font-size:9px;color:#9ca3af">/${opN}</span> ${extra}</div>`
+                }
+                return `<td title="専門（別々・方式確認中）：午前(児発)と午後(放デイ)を分け、各半日が基準+2=${sNeed}名 かつ その半日に担い手（${senmonCarriers.join('・')||'—'}）が出勤の日だけ取れます。★=回せば取れる／▲=あと1人／担=担い手が不在。午後は名取が変則で午後にいる日が対象。" style="padding:5px 4px;text-align:center;white-space:nowrap;border-left:1px solid #eef2ff;cursor:help">
+                    ${line('児発', a)}
+                    ${line('放デイ', p)}
                 </td>`
             }
             const inMonthDays = w.days.filter(d => d.ds >= from && d.ds <= to).map(d => d.ds)
@@ -2583,7 +2580,7 @@ async function loadAuditShifts() {
             ${missBox}
             <details style="margin-bottom:8px;border:1px solid #c7d2fe;border-radius:8px;background:#f5f7ff"><summary style="cursor:pointer;font-size:12px;font-weight:700;color:#3730a3;padding:7px 10px;list-style:revert">📘 しくみの説明（ここをクリックで開く／閉じる）</summary>
             <div style="font-size:11px;color:#6b7280;padding:2px 12px 10px;line-height:1.8">
-                <b>①基準配置（頭数・絶対）</b>：午前・午後とも必要人数（10人以下2名／11人以上3名、有休・休みは数えない）。<b>②加配加算のランク</b>：その週の<b>全営業日で基準を満たせば上位「常勤専従5年以上」</b>、<b>1日でも割れば週全体が下位「常勤換算5年以上」</b>に下がります（下位でも、常勤換算が基準未満でも、加配加算そのものは取れます）。<b>③専門的支援体制加算</b>：<b>多機能型なので「その日の合算人数（午前＋午後の実人数＝児発管除く）が基準＋2」かつ「専門の担い手（リーノ1=小澤／リーノ2=名取・藤沢）が出勤」している日だけ、日ごとに取れます</b>（10人以下4名／11人以上5名）。◎列はその週で取れた日数。<b>「▲★」は、同じ週に“余っている日（緑枠）”があり、そこから1人まわせば◎にできる日</b>（組み替えヒントに「どの日から回すか」を表示）。<b>「▲」はあと1人だが回せる余裕が無い日、「担休」は合算は足りるが担い手が休みの日</b>。※基準配置（午前・午後の頭数）は安全上そのまま“午前も午後も”必要。常勤正規の1か月以内の休み（有休・欠勤）は加算に含めてよい（基準の頭数には不可）。<br>
+                <b>①基準配置（頭数・絶対）</b>：午前・午後とも必要人数（10人以下2名／11人以上3名、有休・休みは数えない）。<b>②加配加算のランク</b>：その週の<b>全営業日で基準を満たせば上位「常勤専従5年以上」</b>、<b>1日でも割れば週全体が下位「常勤換算5年以上」</b>に下がります（下位でも、常勤換算が基準未満でも、加配加算そのものは取れます）。<b>③専門的支援体制加算</b>：<b>午前(児発)と午後(放デイ)を別々に見て、その半日が基準＋2 かつ その半日に担い手が出勤している日だけ取れます</b>（10人以下4名／11人以上5名）。担い手＝リーノ1:小澤（終日）／リーノ2:午前は名取・藤沢、午後は名取が変則で午後にいる日。<b style="color:#b45309">※この「別々」の数え方で合っているかは所長が監査・自治体に確認中です。</b>日別表示は「専門 午前(児発)」「専門 午後(放デイ)」の2行。<b>「▲★」は同じ週の“余っている日（緑枠）”からその半日に1人まわせば◎にできる日、「▲」はあと1人、「担休」は人数は足りるが担い手がその半日にいない日</b>。常勤正規の1か月以内の休み（有休・欠勤）は加算に含めてよい（基準の頭数には不可）。<br>
                 1常勤＝1日 <b>8時間</b>（春夏も8:30〜16:30の8時間勤務）× その週の営業日数。「10人以下」にチェックすると基準配置が${BASE_NEED_SMALL}名（通常は${BASE_NEED_BIG}名）になります。<br>
                 各欄の数字は<b>必要数に対する過不足</b>（プラスなら余裕、マイナスなら不足）。
                 <span style="color:#15803d;font-weight:700">✅ 余裕あり</span>
@@ -2602,7 +2599,7 @@ async function loadAuditShifts() {
                     <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">常勤換算<br>合計</th>
                     <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">①基準配置<br><span style="font-size:9px;color:#dc2626">頭数・絶対</span><br><span style="font-size:9px;color:#6b7280">10人以下${BASE_NEED_SMALL}名／11人以上${BASE_NEED_BIG}名</span></th>
                     <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">②加配加算<br><span style="font-size:9px;color:#6b7280">毎日基準OK→専従5年↑<br>1日でも割れ→換算5年↑</span></th>
-                    <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">③専門的支援<br>体制加算<br><span style="font-size:9px;color:#6b7280">日ごと・合算+2＆担い手<br>◎取れた日数</span></th>
+                    <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">③専門的支援体制加算<br><span style="font-size:9px;color:#6b7280">児発(午前)／放デイ(午後) 別々<br>各+2＆担い手 ◎日数 ※確認中</span></th>
                     <th style="padding:6px 8px;font-size:11px;color:#92400e;white-space:nowrap;background:#fffdf5">🐷 早上がり<br>貯金時間</th>
                 </tr></thead>
                 <tbody>${wRows}</tbody>
