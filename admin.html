@@ -2085,6 +2085,7 @@ async function loadAuditShifts() {
     }
     // ===== 1日単位の基準配置チェック（午前・午後に児発管以外が何人いるか）=====
     const dayShort = []   // 基準を満たしていない日
+    const senmonDays = [] // 専門加算：1日ごとの頭数判定（組み替えヒント用）
     if (auditView.daily) {
         for (const half of ['am','pm']) {
             const lbl = half === 'am' ? '午前 配置' : '午後 配置'
@@ -2105,6 +2106,32 @@ async function loadAuditShifts() {
             c += `<td style="background:#f8fafc;border-top:2px solid #cbd5e1"></td><td style="background:#f8fafc;border-top:2px solid #cbd5e1"></td>`
             rows += `<tr>${c}</tr>`
         }
+        // 専門加算：1日ごとに頭数＋2（午前・午後とも）あれば、その日は専門が取れる
+        {
+            let c = `<td style="position:sticky;left:0;background:#fffdf5;z-index:1;padding:4px 8px;font-size:11px;font-weight:700;color:#92400e;white-space:nowrap">専門加算<br><span style="font-size:9px;color:#b45309">頭数＋2で◎</span></td>`
+            for (const { ds, inMonth } of days) {
+                if (!inMonth) continue
+                if (!operatingSet.has(ds)) { c += `<td style="background:#f9fafb;border:1px solid #f0f0f0"></td>`; continue }
+                const base = (smallWeeks.has(`${teamId}_${(weekKeyOf(ds) >= from ? weekKeyOf(ds) : from)}`) ? BASE_NEED_SMALL : BASE_NEED_BIG)
+                const sNeed = base + KAHAI_STEP + SENMON_STEP   // 基準＋2（頭数）
+                const amN = dayCover[ds].am.length, pmN = dayCover[ds].pm.length
+                const both = Math.min(amN, pmN)
+                const baseOk = amN >= base && pmN >= base
+                const ok = baseOk && both >= sNeed
+                const reach = baseOk && both === sNeed - 1          // あと1人で専門
+                const spare = baseOk && both >= sNeed + 1           // 1人動かしても専門を保てる
+                let mark, bg, col
+                if (!baseOk) { mark = '―'; bg = '#f9fafb'; col = '#9ca3af' }
+                else if (ok) { mark = '◎'; bg = '#dcfce7'; col = '#15803d' }
+                else if (reach) { mark = '○'; bg = '#fef9c3'; col = '#b45309' }
+                else { mark = '—'; bg = '#ffffff'; col = '#d1d5db' }
+                senmonDays.push({ ds, amN, pmN, base, sNeed, ok, reach, spare })
+                c += `<td style="background:${bg};color:${col};text-align:center;font-size:12px;font-weight:800;padding:3px 1px;border:1px solid #f0f0f0${spare?';box-shadow:inset 0 0 0 2px #22c55e':''}"
+                        title="専門は頭数＋2（必要${sNeed}名／午前・午後とも）。この日：午前${amN}・午後${pmN}名。${!baseOk?'基準が割れています':ok?'◎ 専門が取れます':reach?'○ あと1人で専門':'専門まで届きません'}${spare?'（この日は1人動かす余裕あり）':''}">${mark}</td>`
+            }
+            c += `<td style="background:#fffdf5"></td><td style="background:#fffdf5"></td>`
+            rows += `<tr>${c}</tr>`
+        }
     }
     // 勤務時間の凡例
     rows += `<tr><td colspan="${monthColN}" style="font-size:11px;padding:6px 10px;background:#f8fafc;color:#374151;border-top:2px solid #cbd5e1;white-space:normal">${AUDIT_LEGEND}</td></tr>`
@@ -2119,6 +2146,42 @@ async function loadAuditShifts() {
 
     // ブロックごとに組み立てて、表示設定（👁）に応じて出し分ける
     let alertsHtml = '', fteHtml = '', autoHtml = '', kenninHtml = '', dailyHtml = ''
+
+    // --- 専門加算の組み替えヒント（取れる日を増やす） ---
+    if (auditView.daily && senmonDays.length) {
+        const byWeek = {}
+        for (const d of senmonDays) {
+            const wk = (weekKeyOf(d.ds) >= from ? weekKeyOf(d.ds) : from)
+            ;(byWeek[wk] = byWeek[wk] || []).push(d)
+        }
+        const fmt = x => x.slice(5).replace('-','/')
+        const tips = []
+        let okCount = 0
+        for (const wk of Object.keys(byWeek).sort()) {
+            const ds = byWeek[wk]
+            okCount += ds.filter(d => d.ok).length
+            const reachDays = ds.filter(d => d.reach)
+            const spareDays = ds.filter(d => d.spare)
+            if (!reachDays.length) continue
+            const r = reachDays.map(d => fmt(d.ds)).join('・')
+            if (spareDays.length) {
+                tips.push(`<b>${r}</b> は<b>あと1人で専門</b>。同じ週の余裕のある日（<b>${spareDays.map(d => fmt(d.ds)).join('・')}</b>）から1人シフトを移せば、専門が取れる日を増やせます。`)
+            } else {
+                tips.push(`<b>${r}</b> は<b>あと1人で専門</b>。同じ週に余裕のある日が無いので、休みの調整や応援で1人増やせないか検討を。`)
+            }
+        }
+        if (tips.length) {
+            dailyHtml += `<div style="border:2px solid #22c55e;background:#f0fdf4;border-radius:10px;padding:10px 12px;margin-bottom:12px">
+                <div style="font-size:13px;font-weight:800;color:#15803d">🔀 専門加算の組み替えヒント（${teamKey}）</div>
+                <div style="font-size:11px;color:#166534;margin:4px 0 6px;line-height:1.6">専門は「その日に<b>頭数＋2</b>（午前・午後とも）」で、<b>取れた日だけ</b>取れます。下の表の「専門加算」行：<b>◎</b>取れる／<b>○</b>あと1人／<b>緑枠</b>＝1人動かす余裕あり。</div>
+                <ul style="margin:0;padding-left:18px;font-size:12px;color:#166534;line-height:1.7">${tips.map(t => `<li>${t}</li>`).join('')}</ul>
+            </div>`
+        } else if (okCount) {
+            dailyHtml += `<div style="border:1px solid #86efac;background:#f0fdf4;border-radius:10px;padding:8px 12px;margin-bottom:12px">
+                <div style="font-size:12px;font-weight:700;color:#15803d">✅ 専門加算：この月に取れる日 ${okCount}日（${teamKey}）。あと1人で取れる日は今のところありません。</div>
+            </div>`
+        }
+    }
 
     // --- 1日ごとの基準配置：不足日と「2人とも休み」の警告 ---
     if (auditView.daily) {
@@ -2382,6 +2445,25 @@ async function loadAuditShifts() {
                     <div style="font-size:9px;font-weight:700;color:${c}">${t}</div>
                 </td>`
             }
+            // ③専門的支援体制加算：週単位ではなく「その日に頭数＋2（午前・午後とも）」の日だけ、日ごとに取れる。
+            const senmonCell = () => {
+                let okDays = 0, reachDays = 0, opN = 0
+                const sNeed = baseNeed + KAHAI_STEP + SENMON_STEP
+                for (const { ds } of w.days) {
+                    if (!operatingSet.has(ds) || ds < from || ds > to) continue
+                    opN++
+                    const amN = dayCover[ds].am.length, pmN = dayCover[ds].pm.length
+                    const baseOk = amN >= baseNeed && pmN >= baseNeed
+                    const both = Math.min(amN, pmN)
+                    if (baseOk && both >= sNeed) okDays++
+                    else if (baseOk && both === sNeed - 1) reachDays++
+                }
+                const col = opN && okDays === opN ? '#15803d' : okDays > 0 ? '#b45309' : '#9ca3af'
+                return `<td title="専門的支援体制加算は『その日に頭数＋2（午前・午後とも ${sNeed}名）』の日だけ、日ごとに取れます。この週：営業${opN}日中 ${okDays}日が取得可／あと1人で取れる日が ${reachDays}日。取れる日を増やす組み替えヒントは、日別表示の上に出ます。" style="padding:5px 6px;text-align:center;white-space:nowrap;border-left:1px solid #eef2ff;cursor:help">
+                    <div style="font-size:13px;font-weight:800;color:${col}">◎ ${okDays}<span style="font-size:10px;color:#9ca3af;font-weight:600">/${opN}日</span></div>
+                    ${reachDays ? `<div style="font-size:10px;font-weight:700;color:#b45309">○あと1人 ${reachDays}日</div>` : `<div style="font-size:9px;color:#cbd5e1">頭数+2の日</div>`}
+                </td>`
+            }
             const inMonthDays = w.days.filter(d => d.ds >= from && d.ds <= to).map(d => d.ds)
             const wStart = inMonthDays[0] || w.key
             const wEnd   = inMonthDays[inMonthDays.length - 1] || w.days[w.days.length - 1].ds
@@ -2404,7 +2486,7 @@ async function loadAuditShifts() {
                     <div style="font-size:13px;font-weight:800;color:#374151">予定 ${planFTE.toFixed(2)}人</div>
                     <div style="font-size:13px;font-weight:800;color:${futureWk?'#9ca3af':'#0369a1'}">実績 ${futureWk?'－':actualFTE.toFixed(2)+'人'+(ongoingWk?'<span style="font-size:9px;color:#9ca3af">(途中)</span>':'')}</div>
                 </td>
-                ${baseCell()}${kahaiCell()}${cell(needSenmon,'③専門的支援体制加算', !teamTakesSenmon)}
+                ${baseCell()}${kahaiCell()}${teamTakesSenmon ? senmonCell() : cell(needSenmon,'③専門的支援体制加算', true)}
                 ${(() => {
                     // 貯金時間セル：予定（組んだシフト）と実績（実際の打刻）の両方の余裕を表示する
                     if (partial) return `<td style="padding:5px 6px;text-align:center;background:#fffdf5;border-left:2px solid #fde68a;color:#9ca3af;font-size:11px">－</td>`
@@ -2448,7 +2530,7 @@ async function loadAuditShifts() {
             <div style="font-size:14px;font-weight:700;color:#374151;margin-bottom:4px">📅 週次 人員チェック（${teamKey}）</div>
             ${missBox}
             <div style="font-size:11px;color:#6b7280;margin-bottom:8px;line-height:1.8">
-                <b>①基準配置（頭数・絶対）</b>：午前・午後とも必要人数（10人以下2名／11人以上3名、有休・休みは数えない）。<b>②加配加算のランク</b>：その週の<b>全営業日で基準を満たせば上位「常勤専従5年以上」</b>、<b>1日でも割れば週全体が下位「常勤換算5年以上」</b>に下がります（下位でも、常勤換算が基準未満でも、加配加算そのものは取れます）。<b>③専門的支援体制加算</b>：常勤換算が基準+2人。常勤正規の1か月以内の休み（有休・欠勤）は加算の常勤換算に含めてよい（基準の頭数には不可）。<br>
+                <b>①基準配置（頭数・絶対）</b>：午前・午後とも必要人数（10人以下2名／11人以上3名、有休・休みは数えない）。<b>②加配加算のランク</b>：その週の<b>全営業日で基準を満たせば上位「常勤専従5年以上」</b>、<b>1日でも割れば週全体が下位「常勤換算5年以上」</b>に下がります（下位でも、常勤換算が基準未満でも、加配加算そのものは取れます）。<b>③専門的支援体制加算</b>：<b>週単位ではなく「その日に頭数＋2（午前・午後とも）」の日だけ、日ごとに取れます</b>（10人以下4名／11人以上5名）。◎列はその週で取れた日数。<b>「あと1人で取れる日」は、同じ週の余裕のある日からシフトを1人移すと増やせます</b>（日別表示の上に組み替えヒントが出ます）。常勤正規の1か月以内の休み（有休・欠勤）は加算の常勤換算に含めてよい（基準の頭数には不可）。<br>
                 1常勤＝1日 <b>8時間</b>（春夏も8:30〜16:30の8時間勤務）× その週の営業日数。「10人以下」にチェックすると基準配置が${BASE_NEED_SMALL}名（通常は${BASE_NEED_BIG}名）になります。<br>
                 各欄の数字は<b>必要数に対する過不足</b>（プラスなら余裕、マイナスなら不足）。
                 <span style="color:#15803d;font-weight:700">✅ 余裕あり</span>
@@ -2467,7 +2549,7 @@ async function loadAuditShifts() {
                     <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">常勤換算<br>合計</th>
                     <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">①基準配置<br><span style="font-size:9px;color:#dc2626">頭数・絶対</span><br><span style="font-size:9px;color:#6b7280">10人以下${BASE_NEED_SMALL}名／11人以上${BASE_NEED_BIG}名</span></th>
                     <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">②加配加算<br><span style="font-size:9px;color:#6b7280">毎日基準OK→専従5年↑<br>1日でも割れ→換算5年↑</span></th>
-                    <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">③専門的支援<br>体制加算</th>
+                    <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">③専門的支援<br>体制加算<br><span style="font-size:9px;color:#6b7280">日ごと・頭数+2<br>◎取れた日数</span></th>
                     <th style="padding:6px 8px;font-size:11px;color:#92400e;white-space:nowrap;background:#fffdf5">🐷 早上がり<br>貯金時間</th>
                 </tr></thead>
                 <tbody>${wRows}</tbody>
