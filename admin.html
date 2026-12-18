@@ -2196,7 +2196,7 @@ async function loadAuditShifts() {
         if (allTips.length) {
             dailyHtml += `<div style="border:2px solid #22c55e;background:#f0fdf4;border-radius:10px;padding:10px 12px;margin-bottom:12px">
                 <div style="font-size:13px;font-weight:800;color:#15803d">🔀 専門加算の組み替えヒント（${teamLabel}）</div>
-                <div style="font-size:11px;color:#166534;margin:4px 0 6px;line-height:1.6">専門は「その日に<b>頭数＋2</b>（午前・午後とも）」かつ「<b>担い手（${carrierLbl}）が出勤</b>」の日だけ取れます。下の表の「専門加算」行：<b>◎</b>取れる／<b>▲</b>あと1人（まだ取れない）／<b>担休</b>＝担い手が休みで取れない／<b>緑枠</b>＝1人動かす余裕あり。</div>
+                <div style="font-size:11px;color:#166534;margin:4px 0 6px;line-height:1.5">下の「専門加算」行：<b>◎</b>取れる／<b>▲</b>あと1人／<b>担休</b>＝担い手休み／<b>緑枠</b>＝余裕あり</div>
                 <ul style="margin:0;padding-left:18px;font-size:12px;color:#166534;line-height:1.7">${allTips.map(t => `<li>${t}</li>`).join('')}</ul>
             </div>`
         } else if (okCount) {
@@ -2557,8 +2557,8 @@ async function loadAuditShifts() {
         weekPanel = `<div class="audit-panel" style="margin-top:16px;background:#f8fafc;border-radius:12px;padding:14px 16px;border:1px solid #e5e7eb">
             <div style="font-size:14px;font-weight:700;color:#374151;margin-bottom:4px">📅 週次 人員チェック（${teamKey}）</div>
             ${missBox}
-            <details style="margin-bottom:8px"><summary style="cursor:pointer;font-size:12px;font-weight:700;color:#4b5563;padding:4px 6px;background:#eef2ff;border-radius:6px;display:inline-block">📘 しくみの説明（クリックで開く）</summary>
-            <div style="font-size:11px;color:#6b7280;margin-top:6px;line-height:1.8">
+            <details style="margin-bottom:8px;border:1px solid #c7d2fe;border-radius:8px;background:#f5f7ff"><summary style="cursor:pointer;font-size:12px;font-weight:700;color:#3730a3;padding:7px 10px;list-style:revert">📘 しくみの説明（ここをクリックで開く／閉じる）</summary>
+            <div style="font-size:11px;color:#6b7280;padding:2px 12px 10px;line-height:1.8">
                 <b>①基準配置（頭数・絶対）</b>：午前・午後とも必要人数（10人以下2名／11人以上3名、有休・休みは数えない）。<b>②加配加算のランク</b>：その週の<b>全営業日で基準を満たせば上位「常勤専従5年以上」</b>、<b>1日でも割れば週全体が下位「常勤換算5年以上」</b>に下がります（下位でも、常勤換算が基準未満でも、加配加算そのものは取れます）。<b>③専門的支援体制加算</b>：<b>週単位ではなく「その日に頭数＋2（午前・午後とも）」かつ「専門の担い手（リーノ1=小澤／リーノ2=名取・藤沢）が出勤」している日だけ、日ごとに取れます</b>（10人以下4名／11人以上5名）。◎列はその週で取れた日数。<b>「あと1人で取れる日」は同じ週の余裕のある日からシフトを1人移すと増やせます。「担休」は頭数は足りるが担い手が休みの日</b>（日別表示の上に組み替えヒントが出ます）。常勤正規の1か月以内の休み（有休・欠勤）は加算の常勤換算に含めてよい（基準の頭数には不可）。<br>
                 1常勤＝1日 <b>8時間</b>（春夏も8:30〜16:30の8時間勤務）× その週の営業日数。「10人以下」にチェックすると基準配置が${BASE_NEED_SMALL}名（通常は${BASE_NEED_BIG}名）になります。<br>
                 各欄の数字は<b>必要数に対する過不足</b>（プラスなら余裕、マイナスなら不足）。
