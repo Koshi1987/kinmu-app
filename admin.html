@@ -2372,6 +2372,16 @@ async function loadAuditShifts() {
                     <div style="font-size:9px;color:#9ca3af">${baseNeed}名/日</div>
                 </td>`
             }
+            // ②加配加算：下位（常勤換算5年以上）は常に取れる。上位（常勤専従5年以上）はその週の全営業日で基準配置(頭数)を満たした週のみ。
+            //   常勤換算が基準未満でも下位ランクで取れる（＝「取れない」は無い）。
+            const kahaiCell = () => {
+                const everyDayOk = !shortBaseWeeks.has(inMonthKey)
+                const [t, c, m] = everyDayOk ? ['常勤専従5年以上', '#15803d', '✅'] : ['常勤換算5年以上', '#b45309', '△']
+                return `<td title="加配加算のランク：週の全営業日で基準配置(頭数)を満たせば上位『常勤専従5年以上』。1日でも割れば週全体が下位『常勤換算5年以上』になります（下位でも、常勤換算が基準未満でも、加配加算は取れます）。※基準配置の判定は組んだシフト(予定)ベース。" style="padding:5px 6px;text-align:center;white-space:nowrap;border-left:1px solid #eef2ff;cursor:help">
+                    <div style="font-size:12px;font-weight:800;color:${c}">${m} ${everyDayOk ? '上位' : '下位'}</div>
+                    <div style="font-size:9px;font-weight:700;color:${c}">${t}</div>
+                </td>`
+            }
             const inMonthDays = w.days.filter(d => d.ds >= from && d.ds <= to).map(d => d.ds)
             const wStart = inMonthDays[0] || w.key
             const wEnd   = inMonthDays[inMonthDays.length - 1] || w.days[w.days.length - 1].ds
@@ -2379,19 +2389,9 @@ async function loadAuditShifts() {
             const harunatsuDay = w.days.find(d => isHarunatsuPeriod(d.ds))
             const harunatsu = !!harunatsuDay
             const harunatsuLbl = harunatsuDay ? harunatsuLabelOf(harunatsuDay.ds) : ''
-            // 取りこぼしチェック：到来済みの週で加配が取れていない週を集める（専門は「取れたら取る」なので対象外）
-            if (!futureWk) {
-                evaluated++
-                // 真の取りこぼし＝常勤換算が基準人数に届かず、加配が「5年未満」ランクすら取れない週
-                const kahaiPlanNG = planFTE < baseNeed
-                const kahaiActNG  = !ongoingWk && actualFTE < baseNeed
-                if (kahaiPlanNG || kahaiActNG) {
-                    const tags = []
-                    if (kahaiPlanNG) tags.push('予定')
-                    if (kahaiActNG)  tags.push('実績')
-                    missWarn.push(`${lbl}（${tags.join('・')}）`)
-                }
-            }
+            // 取りこぼしチェック：基準を1日でも割ると上位ランク(常勤専従5年以上)を取りこぼし、週全体が下位(常勤換算5年以上)になる
+            evaluated++
+            if (shortBaseWeeks.has(inMonthKey)) missWarn.push(lbl)
             wRows += `<tr style="border-bottom:1px solid #e5e7eb;${partial?'background:#fafafa':''}">
                 <td style="padding:5px 8px;font-size:12px;font-weight:600;white-space:nowrap">${lbl}${harunatsu?'<br><span style="font-size:9px;color:#0369a1">'+harunatsuLbl+'</span>':''}${crossMonth?'<br><span style="font-size:9px;color:#9ca3af">この月の分のみ</span>':''}</td>
                 <td style="padding:5px 8px;text-align:center">
@@ -2404,7 +2404,7 @@ async function loadAuditShifts() {
                     <div style="font-size:13px;font-weight:800;color:#374151">予定 ${planFTE.toFixed(2)}人</div>
                     <div style="font-size:13px;font-weight:800;color:${futureWk?'#9ca3af':'#0369a1'}">実績 ${futureWk?'－':actualFTE.toFixed(2)+'人'+(ongoingWk?'<span style="font-size:9px;color:#9ca3af">(途中)</span>':'')}</div>
                 </td>
-                ${baseCell()}${cell(baseNeed,'②加配加算（常勤専従5年未満）')}${cell(needKahai,'③加配加算（常勤専従5年以上）')}${cell(needSenmon,'④専門的支援体制加算', !teamTakesSenmon)}
+                ${baseCell()}${kahaiCell()}${cell(needSenmon,'③専門的支援体制加算', !teamTakesSenmon)}
                 ${(() => {
                     // 貯金時間セル：予定（組んだシフト）と実績（実際の打刻）の両方の余裕を表示する
                     if (partial) return `<td style="padding:5px 6px;text-align:center;background:#fffdf5;border-left:2px solid #fde68a;color:#9ca3af;font-size:11px">－</td>`
@@ -2437,18 +2437,18 @@ async function loadAuditShifts() {
         const missBox = !evaluated ? ''
             : missWarn.length
             ? `<div style="background:#fef2f2;border:2px solid #dc2626;border-radius:10px;padding:10px 14px;margin-bottom:12px">
-                 <div style="font-size:13px;font-weight:800;color:#dc2626">🚨 加配加算の取りこぼし注意（${teamKey}）</div>
-                 <div style="font-size:12px;color:#991b1b;line-height:1.7;margin-top:3px">到来済みの週のうち、次の週は<b>加配加算が取れていません（常勤専従5年未満のランクも届かない）</b>：<br><b>${missWarn.join('　/　')}</b><br>
-                 <span style="font-size:11px;color:#b45309">※「予定」＝組んだシフト、「実績」＝実際の打刻。実績が届かない週はシフト調整・打刻もれ確認を。専門加算は「取れたら取る」なのでここでは警告しません。</span></div>
+                 <div style="font-size:13px;font-weight:800;color:#dc2626">🚨 上位ランクの取りこぼし注意（${teamKey}）</div>
+                 <div style="font-size:12px;color:#991b1b;line-height:1.7;margin-top:3px">次の週は<b>基準配置を1日でも割っており、上位ランク「常勤専従5年以上」を取りこぼしています</b>（週全体が下位「常勤換算5年以上」になります）：<br><b>${missWarn.join('　/　')}</b><br>
+                 <span style="font-size:11px;color:#b45309">※基準配置（午前・午後の頭数）を<b>毎日</b>満たせば上位ランクになります。足りない日は下の日別の赤セルを確認し、シフトを調整してください。加配加算そのもの（下位）は取れています。</span></div>
                </div>`
             : `<div style="background:#f0fdf4;border:1px solid #86efac;border-radius:10px;padding:8px 14px;margin-bottom:12px">
-                 <div style="font-size:12px;font-weight:700;color:#15803d">✅ ${teamKey}：到来済みの全週で加配加算が取れています（取りこぼしなし）</div>
+                 <div style="font-size:12px;font-weight:700;color:#15803d">✅ ${teamKey}：全週で基準配置を毎日満たし、上位ランク（常勤専従5年以上）が取れています（取りこぼしなし）</div>
                </div>`
         weekPanel = `<div class="audit-panel" style="margin-top:16px;background:#f8fafc;border-radius:12px;padding:14px 16px;border:1px solid #e5e7eb">
             <div style="font-size:14px;font-weight:700;color:#374151;margin-bottom:4px">📅 週次 人員チェック（${teamKey}）</div>
             ${missBox}
             <div style="font-size:11px;color:#6b7280;margin-bottom:8px;line-height:1.8">
-                <b>①基準配置（頭数・絶対）</b>を午前・午後とも満たしたうえで、児発管を除く全職員の常勤換算で、<b>基準人数 → ②加配加算(常勤専従5年未満)</b>、<b>基準+1人 → ③加配加算(常勤専従5年以上)</b>、<b>基準+2人 → ④専門的支援体制加算</b> の順にランクが上がります（基準さえ満たせば、まず「5年未満」で加配が取れます）。<br>
+                <b>①基準配置（頭数・絶対）</b>：午前・午後とも必要人数（10人以下2名／11人以上3名、有休・休みは数えない）。<b>②加配加算のランク</b>：その週の<b>全営業日で基準を満たせば上位「常勤専従5年以上」</b>、<b>1日でも割れば週全体が下位「常勤換算5年以上」</b>に下がります（下位でも、常勤換算が基準未満でも、加配加算そのものは取れます）。<b>③専門的支援体制加算</b>：常勤換算が基準+2人。常勤正規の1か月以内の休み（有休・欠勤）は加算の常勤換算に含めてよい（基準の頭数には不可）。<br>
                 1常勤＝1日 <b>8時間</b>（春夏も8:30〜16:30の8時間勤務）× その週の営業日数。「10人以下」にチェックすると基準配置が${BASE_NEED_SMALL}名（通常は${BASE_NEED_BIG}名）になります。<br>
                 各欄の数字は<b>必要数に対する過不足</b>（プラスなら余裕、マイナスなら不足）。
                 <span style="color:#15803d;font-weight:700">✅ 余裕あり</span>
@@ -2466,9 +2466,8 @@ async function loadAuditShifts() {
                     <th style="padding:6px 8px;font-size:11px;color:#374151">週の基準</th>
                     <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">常勤換算<br>合計</th>
                     <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">①基準配置<br><span style="font-size:9px;color:#dc2626">頭数・絶対</span><br><span style="font-size:9px;color:#6b7280">10人以下${BASE_NEED_SMALL}名／11人以上${BASE_NEED_BIG}名</span></th>
-                    <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">②加配加算<br>常勤専従<br><span style="font-size:9px;color:#6b7280">5年未満</span></th>
-                    <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">③加配加算<br>常勤専従<br><span style="font-size:9px;color:#6b7280">5年以上</span></th>
-                    <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">④専門的支援<br>体制加算</th>
+                    <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">②加配加算<br><span style="font-size:9px;color:#6b7280">毎日基準OK→専従5年↑<br>1日でも割れ→換算5年↑</span></th>
+                    <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">③専門的支援<br>体制加算</th>
                     <th style="padding:6px 8px;font-size:11px;color:#92400e;white-space:nowrap;background:#fffdf5">🐷 早上がり<br>貯金時間</th>
                 </tr></thead>
                 <tbody>${wRows}</tbody>
@@ -2536,7 +2535,7 @@ function showAlertPopup(issues, month) {
             parts.push(`<div style="color:#b91c1c;font-weight:700;font-size:13px">🚨 基準配置が足りない日 ${x.dayShort.length}件</div><div style="font-size:12px;color:#991b1b;margin:2px 0 8px;line-height:1.6">${dl}${x.dayShort.length>10?' 他…':''}</div>`)
         }
         if (x.missWarn.length) {
-            parts.push(`<div style="color:#b45309;font-weight:700;font-size:13px">⚠️ 加配加算が取れない週 ${x.missWarn.length}件</div><div style="font-size:12px;color:#92400e;margin:2px 0 8px;line-height:1.6">${x.missWarn.join('、')}</div>`)
+            parts.push(`<div style="color:#b45309;font-weight:700;font-size:13px">⚠️ 上位ランク取りこぼし（基準を1日でも割った週）${x.missWarn.length}件</div><div style="font-size:12px;color:#92400e;margin:2px 0 8px;line-height:1.6">${x.missWarn.join('、')}（週全体が下位「常勤換算5年以上」に）</div>`)
         }
         if (x.conflicts.length) {
             const cl = x.conflicts.slice(0,10).map(c => `${c.ds.slice(5).replace('-','/')} ${c.name}（${c.reason}）`).join('、')
