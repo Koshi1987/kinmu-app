@@ -2039,8 +2039,8 @@ async function loadAuditShifts() {
             // 遅刻・早退・中抜け：過去日で予定は実働・打刻ありの日に、所定開始より遅い／終了より早い／中抜けがあるか
             let partial = ''
             if (inMonth && !isJihatsu && !isDaikyu && ds >= AUDIT_START && ds < todayStr2 && WORKING_TYPES.includes(st) && clockedSet.has(key) && !leaveSet.has(key)) {
-                const { late, early } = calcLateEarly(attMap[key] || [], st, emp.name)
-                const naka = nakMap[key] || 0
+                const { late, early } = calcLateEarly(attByKey[key] || [], st, emp.name)
+                const naka = nakMinsByKey[key] || 0
                 const ps = []
                 if (late >= 10) ps.push(`遅刻${late}分`)
                 if (early >= 10) ps.push(`早退${early}分`)
@@ -2319,7 +2319,7 @@ async function loadAuditShifts() {
         const list = partialIssues.slice(0,15).map(c => `${c.name} ${c.ds.slice(5)}（${c.detail}）`).join('　/　')
         alertsHtml += `<div style="border:2px solid #fbbf24;background:#fffbeb;border-radius:10px;padding:10px 12px;margin-bottom:12px">
             <div style="font-size:13px;font-weight:800;color:#b45309">⏰ 遅刻・早退・中抜け ${partialIssues.length}件（表の下にオレンジ線「⏰」のセル）</div>
-            <div style="font-size:11px;color:#92400e;margin-top:4px;line-height:1.6">打刻はありますが、<b>所定の時間とずれ</b>があります。頭数（在席）には数えていますが、基準配置に関わる時間帯（午前・午後）に実際にいたか、必要なら確認してください。${teamFilter==='all'?'<b>※中抜けはチームを選ぶと表示されます。</b>':''}</div>
+            <div style="font-size:11px;color:#92400e;margin-top:4px;line-height:1.6">打刻はありますが、<b>所定の時間とずれ</b>があります。頭数（在席）には数えていますが、基準配置に関わる時間帯（午前・午後）に実際にいたか、必要なら確認してください。</div>
             <div style="font-size:11px;color:#6b7280;margin-top:4px">${list}${partialIssues.length>15?'　他…':''}</div>
         </div>`
     }
