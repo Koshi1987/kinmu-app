@@ -107,7 +107,7 @@
                 -webkit-print-color-adjust: exact !important;
                 print-color-adjust: exact !important;
             }
-            @page { size: A4 portrait; margin: 10mm; }  /* デフォルト縦（シフト表はJSで横に切り替え） */
+            @page { size: A4 portrait; margin: 8mm; }  /* デフォルト縦（シフト表はJSで横に切り替え）。余白を詰めて2ページに収めやすく */
             header, .tabs, .sub-tabs, .sec-hd .btn, .sec-hd select, .form-row, .hd-btn,
             #shift-legend, .sec-hd .week-nav button, .sec-hd label, .no-print { display: none !important; }
             /* 常勤加算チェック：デフォルトは印刷で省く。チェックONなら印刷にも含める */
@@ -162,7 +162,10 @@
             }
             #audit-tbl th:last-child, #audit-tbl td:last-child,
             #audit-tbl th:nth-last-child(2), #audit-tbl td:nth-last-child(2) { width: 7% !important; }
-            .audit-panel { page-break-inside: avoid; margin-top: 8px !important; }
+            /* パネルは丸ごと次ページに飛ばさず、ページをまたいで流してよい（空白防止）。
+               代わりに中の各ボックス単位で改ページを避ける＝途中で割れない。 */
+            .audit-panel { page-break-inside: auto; margin-top: 8px !important; }
+            #audit-tbl .audit-panel > div { page-break-inside: avoid; margin-bottom: 5px !important; }
             /* 週次 人員チェック等のパネル表：印刷で右側が見切れないよう折り返して用紙幅に収める */
             #audit-tbl .audit-panel { overflow: visible !important; }
             #audit-tbl .audit-panel div { overflow: visible !important; max-height: none !important; }
@@ -177,7 +180,8 @@
                （常勤換算チェック・週次人員チェック）だけ縮小して2ページに収める。
                まだあふれる場合は下の 0.88 を 0.82 など小さくすると、裏側がさらに詰まる。 */
             #audit-kijun-box { margin-bottom: 6px !important; padding: 6px 10px !important; }
-            .audit-panel { margin-top: 6px !important; zoom: 0.88; }
+            /* 裏面のパネルを少し縮小して2ページに収める。まだ3ページになるときは 0.82 を 0.78 等へ下げる。 */
+            .audit-panel { margin-top: 6px !important; zoom: 0.82; }
             /* 全員分まとめて印刷：コンテナのみ表示 */
             body.printing-all > *:not(#print-all-container) { display: none !important; }
             body.printing-all #print-all-container { display: block !important; }
@@ -314,6 +318,10 @@
                         <button onclick="changeAuditMonth(1)">▶</button>
                     </div>
                     <select id="audit-team-filter" onchange="loadAuditShifts()"></select>
+                    <button id="audit-actual-btn" onclick="toggleAuditActual()" class="no-print"
+                        style="font-size:13px;font-weight:700;color:#166534;background:#f0fdf4;border:1px solid #86efac;padding:7px 12px;border-radius:10px;cursor:pointer">
+                        📥 実績を反映
+                    </button>
                     <button onclick="openViewSettings()" class="no-print"
                         style="font-size:13px;font-weight:700;color:#0369a1;background:#f0f9ff;border:1px solid #bae6fd;padding:7px 12px;border-radius:10px;cursor:pointer">
                         👁 表示設定（印刷用）
@@ -1535,6 +1543,9 @@ const AUDIT_VIEW_ITEMS = [
 const auditView = {}
 AUDIT_VIEW_ITEMS.forEach(i => auditView[i.key] = true)
 try { Object.assign(auditView, JSON.parse(localStorage.getItem('kinmu-audit-view') || '{}')) } catch(e) {}
+// 実績反映モード：ONのとき、過去日で「予定は勤務だが実際は有休・欠勤(打刻なし)」の日を実績どおり（有休/休）に置き換えて判定する
+let auditApplyActual = false
+function toggleAuditActual() { auditApplyActual = !auditApplyActual; loadAuditShifts() }
 const EMP_TYPE = {
     '越原':'児発管','小野':'児発管',
     '舘石':'常勤','大野':'常勤','梅内':'常勤','小澤':'常勤','中野':'常勤',
@@ -1785,6 +1796,7 @@ async function loadAuditShifts() {
     }
     const conflicts = []
     const dupConflicts = []   // 兼務者の同日ダブり勤務
+    const partialIssues = []  // 遅刻・早退・中抜け（打刻はあるが所定とずれた日）
 
     // 日付配列：月に重なる完全な週（qFrom〜qTo）。inMonth=今月の日だけ表示・月集計に使う
     const days = []
@@ -1985,9 +1997,12 @@ async function loadAuditShifts() {
             const isDaikyu  = daikyuSet.has(key)
             const isHolWork = isHolidayDay(ds, dow) && clockedSet.has(key) && !WORKING_TYPES.includes(st)
             // 代休の日は配置0h（休扱い）。休日出勤は残業扱いで配置に入れない
-            const effSt  = isDaikyu ? '休' : st
-            const dispSt = isDaikyu ? '代休' : (isHolWork ? '休日出勤' : (st === '時間有給' ? jikanLabel((jikanMap[key]||{}).hours, (jikanMap[key]||{}).half) : st))
-            const bg = isDaikyu ? '#e0f2fe' : (isHolWork ? '#dbeafe' : (SHIFT_COLORS[st] || '#fff'))
+            // 実績反映ON：過去日で予定は勤務なのに実際は有休/欠勤(打刻なし)の日を、実績どおりに置き換える
+            const actualAbsent = auditApplyActual && !isJihatsu && !isDaikyu && ds >= AUDIT_START && ds < todayStr2 && WORKING_TYPES.includes(st) && (leaveSet.has(key) || !clockedSet.has(key))
+            const actualSt = actualAbsent ? (leaveSet.has(key) ? '有休' : '休') : null
+            const effSt  = isDaikyu ? '休' : (actualSt || st)
+            const dispSt = isDaikyu ? '代休' : actualSt ? (actualSt === '有休' ? '有休(実)' : '欠勤(実)') : (isHolWork ? '休日出勤' : (st === '時間有給' ? jikanLabel((jikanMap[key]||{}).hours, (jikanMap[key]||{}).half) : st))
+            const bg = isDaikyu ? '#e0f2fe' : actualSt ? (actualSt === '有休' ? '#fde2e4' : '#f3f4f6') : (isHolWork ? '#dbeafe' : (SHIFT_COLORS[st] || '#fff'))
             const dayH = auditHours(effSt, isNonReg, emp.name)
             if (inMonth) empHours += dayH  // 月の常勤換算列は今月分だけ（代休は0h）
             effByDs[ds] = effSt
@@ -2021,17 +2036,32 @@ async function loadAuditShifts() {
                 conflict = true
                 conflicts.push({ name: emp.name, ds, reason: leaveSet.has(key) ? '有休あり' : '打刻なし' })
             }
+            // 遅刻・早退・中抜け：過去日で予定は実働・打刻ありの日に、所定開始より遅い／終了より早い／中抜けがあるか
+            let partial = ''
+            if (inMonth && !isJihatsu && !isDaikyu && ds >= AUDIT_START && ds < todayStr2 && WORKING_TYPES.includes(st) && clockedSet.has(key) && !leaveSet.has(key)) {
+                const { late, early } = calcLateEarly(attMap[key] || [], st, emp.name)
+                const naka = nakMap[key] || 0
+                const ps = []
+                if (late >= 10) ps.push(`遅刻${late}分`)
+                if (early >= 10) ps.push(`早退${early}分`)
+                if (naka > 0) ps.push(`中抜け${naka}分`)
+                if (ps.length) { partial = ps.join('・'); partialIssues.push({ name: emp.name, ds, detail: partial }) }
+            }
             // ダブり勤務チェック：兼務者が同じ日に両方の事業所で勤務になっている
             const dupWork = !!otherTeamName && WORKING_TYPES.includes(st)
             if (inMonth && dupWork) dupConflicts.push({ name: emp.name, ds, other: otherTeamName })
+            const showConflict = conflict && !actualSt   // 実績反映で置き換えた日はセル上の赤枠は出さない（既に実績表示）
             const ring = dupWork ? 'box-shadow:inset 0 0 0 3px #ea580c;'
-                       : conflict ? 'box-shadow:inset 0 0 0 2px #dc2626;'
+                       : showConflict ? 'box-shadow:inset 0 0 0 2px #dc2626;'
+                       : partial ? 'box-shadow:inset 0 -3px 0 0 #f59e0b;'
                        : (isOv && auditView.border ? 'box-shadow:inset 0 0 0 2px #6366f1;' : '')
             const mark = dupWork ? '<span style="color:#ea580c;font-weight:800;font-size:11px">⚠</span>'
-                       : conflict ? '<span style="color:#dc2626;font-weight:800;font-size:10px">!</span>' : ''
+                       : showConflict ? '<span style="color:#dc2626;font-weight:800;font-size:10px">!</span>'
+                       : partial ? '<span style="color:#b45309;font-weight:800;font-size:9px">⏰</span>' : ''
             const f = dispSt.length>=4?8:dispSt.length===3?9:11
             const tip = dupWork ? `⚠ ダブり勤務：同じ日に「${otherTeamName}」でも勤務が入っています`
-                      : conflict ? ('要確認: 実績と相違（'+(leaveSet.has(key)?'有休あり':'打刻なし')+'）') : ''
+                      : showConflict ? ('要確認: 実績と相違（'+(leaveSet.has(key)?'有休あり':'打刻なし')+'）')
+                      : partial ? ('⏰ '+partial+'（打刻と所定のずれ）') : ''
             if (inMonth) cells += `<td onclick="showAuditPicker('${emp.id}','${ds}','${st}',this)" title="${tip}" style="background:${bg};text-align:center;font-size:${f}px;line-height:1.1;cursor:pointer;padding:3px 1px;border:1px solid #f0f0f0;${ring}user-select:none">${dispSt}${mark}</td>`
         }
         const fte = empHours / reqFTE
@@ -2283,6 +2313,15 @@ async function loadAuditShifts() {
         </div>`
     } else {
         alertsHtml += `<div style="font-size:12px;color:#15803d;font-weight:600;margin-bottom:12px">✅ 実績照合：過去日で予定と実績の相違はありません</div>`
+    }
+    // --- 遅刻・早退・中抜け（打刻はあるが所定とずれた日） ---
+    if (partialIssues.length) {
+        const list = partialIssues.slice(0,15).map(c => `${c.name} ${c.ds.slice(5)}（${c.detail}）`).join('　/　')
+        alertsHtml += `<div style="border:2px solid #fbbf24;background:#fffbeb;border-radius:10px;padding:10px 12px;margin-bottom:12px">
+            <div style="font-size:13px;font-weight:800;color:#b45309">⏰ 遅刻・早退・中抜け ${partialIssues.length}件（表の下にオレンジ線「⏰」のセル）</div>
+            <div style="font-size:11px;color:#92400e;margin-top:4px;line-height:1.6">打刻はありますが、<b>所定の時間とずれ</b>があります。頭数（在席）には数えていますが、基準配置に関わる時間帯（午前・午後）に実際にいたか、必要なら確認してください。${teamFilter==='all'?'<b>※中抜けはチームを選ぶと表示されます。</b>':''}</div>
+            <div style="font-size:11px;color:#6b7280;margin-top:4px">${list}${partialIssues.length>15?'　他…':''}</div>
+        </div>`
     }
 
     // --- 常勤換算チェック ---
@@ -2601,7 +2640,19 @@ async function loadAuditShifts() {
              <button onclick="lockRosterMonth('${month}')" style="margin-left:auto;font-size:12px;font-weight:700;color:#15803d;background:#f0fdf4;border:1px solid #86efac;padding:5px 10px;border-radius:8px;cursor:pointer">🔒 この月の在籍をロック</button>
            </div>`
 
-    document.getElementById('audit-tbl').innerHTML = lockBar + table + panel + weekPanel
+    // 実績反映バナー＋ボタンの見た目を状態に同期
+    const actualBanner = auditApplyActual
+        ? `<div style="background:#ecfdf5;border:2px solid #10b981;border-radius:10px;padding:8px 12px;margin-bottom:10px">
+             <span style="font-size:13px;font-weight:800;color:#047857">📥 実績反映中</span>
+             <span style="font-size:11px;color:#065f46;margin-left:6px">過去日で「予定は勤務だが実際は有休・欠勤(打刻なし)」の日を実績どおりに反映しています（予定シフトには保存していません）。専門◎・加配ランクはこの実績で判定中。もう一度ボタンを押すと予定に戻ります。</span>
+           </div>`
+        : ''
+    const actualBtn = document.getElementById('audit-actual-btn')
+    if (actualBtn) {
+        if (auditApplyActual) { actualBtn.textContent = '✅ 実績反映中（押すと予定に戻す）'; actualBtn.style.color = '#fff'; actualBtn.style.background = '#10b981'; actualBtn.style.borderColor = '#10b981' }
+        else { actualBtn.textContent = '📥 実績を反映'; actualBtn.style.color = '#166534'; actualBtn.style.background = '#f0fdf4'; actualBtn.style.borderColor = '#86efac' }
+    }
+    document.getElementById('audit-tbl').innerHTML = lockBar + actualBanner + table + panel + weekPanel
 
     // ログイン時お知らせ用に、この事業所の検知結果を保存
     AUDIT_ISSUES[teamId] = {
