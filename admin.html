@@ -1583,13 +1583,13 @@ const countsForPlacement = name =>
 const SITE_TAKES_SENMON = { 'リーノ1': true, 'リーノ2': true }
 // 加算の担い手（表示用のメモ。計算は児発管を除く全職員の合計で行う）
 const KASAN_ROLE = {
-    'リーノ1': { base: '梅内・藤井＋坂上（＋輪湖は出勤時）', kahai: '輪湖以外の対象職員', senmon: '輪湖以外の対象職員' },
-    'リーノ2': { base: '池内・舘石・川平（＋輪湖は出勤時）', kahai: '輪湖以外の対象職員', senmon: '輪湖以外の対象職員' },
+    'リーノ1': { base: '梅内・藤井＋坂上（＋輪湖は出勤時）', kahai: '対象職員（ランクで判定）', senmon: '輪湖・藤井以外の対象職員' },
+    'リーノ2': { base: '池内・舘石・川平（＋輪湖は出勤時）', kahai: '対象職員（ランクで判定）', senmon: '輪湖・藤井以外の対象職員' },
 }
-// 専門・加配の「対象職員」：所長確認（2026-12）＝輪湖さん以外は全員が専門・加配の対象。
-//   多機能型なので児発・放デイは別々にせず、1日の合算頭数で見る。輪湖さんは対象外（＝頭数から除外）。
-//   ※リーノ1に専門対象外の職員がいれば SENMON_EXCLUDE に追加する（未確認）。
-const SENMON_EXCLUDE = ['輪湖']
+// 専門・加配の「対象職員」：所長確認（2026-12）。多機能型なので児発・放デイは別々にせず1日の合算頭数で見る。
+//   対象外の職員は基準配置には数えるが、専門加算の頭数には入れない（＝ここから除外）。
+//   輪湖＝対象外。藤井＝経験5年未満のため対象外（2026-12-21 確認）。藤井はリーノ1・2両方に応援に入るDUAL職員。
+const SENMON_EXCLUDE = ['輪湖', '藤井']
 const isSenmonEligible = name => !SENMON_EXCLUDE.includes(nameKey(name))
 // ===== 1日単位のチェック：午前・午後それぞれに基準配置人数がいるか =====
 // 基準配置は「その時間帯に実際にいるか」で見る（常勤換算の時間数とは別物）。
@@ -2115,7 +2115,7 @@ async function loadAuditShifts() {
             c += `<td style="background:#f8fafc;border-top:2px solid #cbd5e1"></td><td style="background:#f8fafc;border-top:2px solid #cbd5e1"></td>`
             rows += `<tr>${c}</tr>`
         }
-        // 専門加算（合算モデル・所長確認済み）：多機能なので児発・放デイをまとめ、1日の対象職員（輪湖さん以外）の実人数で判定。
+        // 専門加算（合算モデル・所長確認済み）：多機能なので児発・放デイをまとめ、1日の対象職員（輪湖・藤井さん以外）の実人数で判定。
         //   基準配置OK ＆ 対象職員が基準+2人 →◎。基準+1人 →▲。同じ週に余り日（基準+3人）があれば ▲★（回せば◎）。
         {
             const mdy = x => x.slice(5).replace('-','/')
@@ -2131,14 +2131,14 @@ async function loadAuditShifts() {
             }
             const spareSrc = ds => { const wk = (weekKeyOf(ds) >= from ? weekKeyOf(ds) : from); return (weekSpare[wk] || []).filter(s => s !== ds) }
 
-            let c = `<td style="position:sticky;left:0;background:#fffdf5;z-index:1;padding:4px 8px;font-size:11px;font-weight:700;color:#92400e;white-space:nowrap">専門加算<br><span style="font-size:9px;color:#b45309">合算・基準+2（輪湖除く）</span></td>`
+            let c = `<td style="position:sticky;left:0;background:#fffdf5;z-index:1;padding:4px 8px;font-size:11px;font-weight:700;color:#92400e;white-space:nowrap">専門加算<br><span style="font-size:9px;color:#b45309">合算・基準+2（輪湖・藤井除く）</span></td>`
             for (const { ds, inMonth } of days) {
                 if (!inMonth) continue
                 if (!operatingSet.has(ds)) { c += `<td style="background:#f9fafb;border:1px solid #f0f0f0"></td>`; continue }
                 const base = (smallWeeks.has(`${teamId}_${(weekKeyOf(ds) >= from ? weekKeyOf(ds) : from)}`) ? BASE_NEED_SMALL : BASE_NEED_BIG)
                 const sNeed = base + KAHAI_STEP + SENMON_STEP   // 基準+2（＝10人以下4／11人以上5）
                 const baseOk = dayCover[ds].am.length >= base && dayCover[ds].pm.length >= base
-                const n = eligibleHeads(ds).size               // 1日の対象職員（輪湖除く）の実人数
+                const n = eligibleHeads(ds).size               // 1日の対象職員（輪湖・藤井除く）の実人数
                 const ok = baseOk && n >= sNeed
                 const reach = baseOk && n === sNeed - 1
                 const spare = baseOk && n >= sNeed + 1
@@ -2153,7 +2153,7 @@ async function loadAuditShifts() {
                 senmonDays.push({ ds, n, sNeed, ok, reach, spare, movable, sources, baseOk })
                 const moveNote = movable ? ` ★余っている ${sources.map(mdy).join('・')} から1人まわせば◎` : ''
                 c += `<td style="background:${bg};color:${col};text-align:center;font-size:${mark==='▲★'?'10':'12'}px;font-weight:800;padding:3px 1px;border:1px solid #f0f0f0${spare&&!reach?';box-shadow:inset 0 0 0 2px #22c55e':''}"
-                        title="専門は『基準配置OK』かつ『対象職員（輪湖さん以外）が基準+2＝${sNeed}名』で取れます（多機能なので児発・放デイ合算の実人数）。この日：対象職員${n}名／${eligibleNames(ds).join('・')||'なし'}。${!baseOk?'基準配置が割れています':ok?'◎ 専門が取れます':reach?('▲ あと1人（まだ取れません）'+moveNote):'専門まで届きません'}${spare&&!reach?'（1人まわす余裕あり）':''}">${mark}</td>`
+                        title="専門は『基準配置OK』かつ『対象職員（輪湖・藤井さん以外）が基準+2＝${sNeed}名』で取れます（多機能なので児発・放デイ合算の実人数）。この日：対象職員${n}名／${eligibleNames(ds).join('・')||'なし'}。${!baseOk?'基準配置が割れています':ok?'◎ 専門が取れます':reach?('▲ あと1人（まだ取れません）'+moveNote):'専門まで届きません'}${spare&&!reach?'（1人まわす余裕あり）':''}">${mark}</td>`
             }
             c += `<td style="background:#fffdf5"></td><td style="background:#fffdf5"></td>`
             rows += `<tr>${c}</tr>`
@@ -2199,7 +2199,7 @@ async function loadAuditShifts() {
         if (allTips.length) {
             dailyHtml += `<div style="border:2px solid #22c55e;background:#f0fdf4;border-radius:10px;padding:10px 12px;margin-bottom:12px">
                 <div style="font-size:13px;font-weight:800;color:#15803d">🔀 専門加算の組み替えヒント（${teamLabel}）</div>
-                <div style="font-size:11px;color:#166534;margin:4px 0 6px;line-height:1.5">多機能なので児発・放デイ合算の1日の対象職員（輪湖さん以外）で判定。<b>◎</b>取れる／<b style="color:#1d4ed8">▲★</b>まわせば取れる／<b>▲</b>あと1人／<b>緑枠</b>＝余っている日</div>
+                <div style="font-size:11px;color:#166534;margin:4px 0 6px;line-height:1.5">多機能なので児発・放デイ合算の1日の対象職員（輪湖・藤井さん以外）で判定。<b>◎</b>取れる／<b style="color:#1d4ed8">▲★</b>まわせば取れる／<b>▲</b>あと1人／<b>緑枠</b>＝余っている日</div>
                 <ul style="margin:0;padding-left:18px;font-size:12px;color:#166534;line-height:1.7">${allTips.map(t => `<li>${t}</li>`).join('')}</ul>
             </div>`
         } else if (okCount) {
@@ -2471,7 +2471,7 @@ async function loadAuditShifts() {
                     <div style="font-size:9px;font-weight:700;color:${c}">${t}</div>
                 </td>`
             }
-            // ③専門的支援体制加算（合算モデル・所長確認済み）：多機能なので児発・放デイ合算。基準配置OK＆対象職員(輪湖除く)が基準＋2の日を数える。
+            // ③専門的支援体制加算（合算モデル・所長確認済み）：多機能なので児発・放デイ合算。基準配置OK＆対象職員(輪湖・藤井除く)が基準＋2の日を数える。
             const senmonCell = () => {
                 const sNeed = baseNeed + KAHAI_STEP + SENMON_STEP
                 let opN = 0, ok = 0; const reach = [], spare = []
@@ -2488,8 +2488,8 @@ async function loadAuditShifts() {
                 const col = opN && ok === opN ? '#15803d' : ok > 0 ? '#b45309' : '#9ca3af'
                 const sub = movable ? `<div style="font-size:10px;font-weight:700;color:#1d4ed8">★まわせば +${movable}日</div>`
                           : reach.length ? `<div style="font-size:10px;font-weight:700;color:#b45309">▲あと1人 ${reach.length}日</div>`
-                          : `<div style="font-size:9px;color:#cbd5e1">基準+2（輪湖除く）</div>`
-                return `<td title="専門（合算・所長確認済み）：基準配置OK かつ 対象職員（輪湖さん以外）が基準+2＝${sNeed}名の日だけ取れます。多機能なので児発・放デイ合算の実人数で判定。この週：営業${opN}日中 ${ok}日が取得可／あと1人 ${reach.length}日（うち★まわせば ${movable}日）。組み替えヒントは日別表示の上に出ます。" style="padding:5px 6px;text-align:center;white-space:nowrap;border-left:1px solid #eef2ff;cursor:help">
+                          : `<div style="font-size:9px;color:#cbd5e1">基準+2（輪湖・藤井除く）</div>`
+                return `<td title="専門（合算・所長確認済み）：基準配置OK かつ 対象職員（輪湖・藤井さん以外）が基準+2＝${sNeed}名の日だけ取れます。多機能なので児発・放デイ合算の実人数で判定。この週：営業${opN}日中 ${ok}日が取得可／あと1人 ${reach.length}日（うち★まわせば ${movable}日）。組み替えヒントは日別表示の上に出ます。" style="padding:5px 6px;text-align:center;white-space:nowrap;border-left:1px solid #eef2ff;cursor:help">
                     <div style="font-size:13px;font-weight:800;color:${col}">◎ ${ok}<span style="font-size:10px;color:#9ca3af;font-weight:600">/${opN}日</span></div>
                     ${sub}
                 </td>`
@@ -2561,7 +2561,7 @@ async function loadAuditShifts() {
             ${missBox}
             <details style="margin-bottom:8px;border:1px solid #c7d2fe;border-radius:8px;background:#f5f7ff"><summary style="cursor:pointer;font-size:12px;font-weight:700;color:#3730a3;padding:7px 10px;list-style:revert">📘 しくみの説明（ここをクリックで開く／閉じる）</summary>
             <div style="font-size:11px;color:#6b7280;padding:2px 12px 10px;line-height:1.8">
-                <b>①基準配置（頭数・絶対）</b>：午前・午後とも必要人数（10人以下2名／11人以上3名、有休・休みは数えない）。<b>②加配加算のランク</b>：その週の<b>全営業日で基準を満たせば上位「常勤専従5年以上」</b>、<b>1日でも割れば週全体が下位「常勤換算5年以上」</b>に下がります（下位でも、常勤換算が基準未満でも、加配加算そのものは取れます）。<b>③専門的支援体制加算</b>：<b>多機能なので児発・放デイを合算し、1日の対象職員（輪湖さん以外）の実人数が基準＋2 の日だけ取れます</b>（10人以下4名／11人以上5名）。所長確認（2026-12）＝児発・放デイで別々には取らない／輪湖さん以外は全員が専門・加配の対象。基準配置さえ満たせば、残りの対象職員をかき集めて加配・専門に充ててよい。<b>「▲★」は同じ週の“余っている日（緑枠・基準＋3人）”から1人まわせば◎にできる日、「▲」はあと1人</b>。常勤正規の1か月以内の休み（有休・欠勤）は加算に含めてよい（基準の頭数には不可）。<br>
+                <b>①基準配置（頭数・絶対）</b>：午前・午後とも必要人数（10人以下2名／11人以上3名、有休・休みは数えない）。<b>②加配加算のランク</b>：その週の<b>全営業日で基準を満たせば上位「常勤専従5年以上」</b>、<b>1日でも割れば週全体が下位「常勤換算5年以上」</b>に下がります（下位でも、常勤換算が基準未満でも、加配加算そのものは取れます）。<b>③専門的支援体制加算</b>：<b>多機能なので児発・放デイを合算し、1日の対象職員（輪湖・藤井さん以外）の実人数が基準＋2 の日だけ取れます</b>（10人以下4名／11人以上5名）。所長確認（2026-12）＝児発・放デイで別々には取らない。専門の対象職員は輪湖さん・藤井さん（経験5年未満）以外。基準配置さえ満たせば、残りの対象職員をかき集めて専門に充ててよい。<b>「▲★」は同じ週の“余っている日（緑枠・基準＋3人）”から1人まわせば◎にできる日、「▲」はあと1人</b>。常勤正規の1か月以内の休み（有休・欠勤）は加算に含めてよい（基準の頭数には不可）。<br>
                 1常勤＝1日 <b>8時間</b>（春夏も8:30〜16:30の8時間勤務）× その週の営業日数。「10人以下」にチェックすると基準配置が${BASE_NEED_SMALL}名（通常は${BASE_NEED_BIG}名）になります。<br>
                 各欄の数字は<b>必要数に対する過不足</b>（プラスなら余裕、マイナスなら不足）。
                 <span style="color:#15803d;font-weight:700">✅ 余裕あり</span>
@@ -2580,7 +2580,7 @@ async function loadAuditShifts() {
                     <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">常勤換算<br>合計</th>
                     <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">①基準配置<br><span style="font-size:9px;color:#dc2626">頭数・絶対</span><br><span style="font-size:9px;color:#6b7280">10人以下${BASE_NEED_SMALL}名／11人以上${BASE_NEED_BIG}名</span></th>
                     <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">②加配加算<br><span style="font-size:9px;color:#6b7280">毎日基準OK→専従5年↑<br>1日でも割れ→換算5年↑</span></th>
-                    <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">③専門的支援体制加算<br><span style="font-size:9px;color:#6b7280">合算・基準+2（輪湖除く）<br>◎取れた日数</span></th>
+                    <th style="padding:6px 8px;font-size:11px;color:#374151;white-space:nowrap">③専門的支援体制加算<br><span style="font-size:9px;color:#6b7280">合算・基準+2（輪湖・藤井除く）<br>◎取れた日数</span></th>
                     <th style="padding:6px 8px;font-size:11px;color:#92400e;white-space:nowrap;background:#fffdf5">🐷 早上がり<br>貯金時間</th>
                 </tr></thead>
                 <tbody>${wRows}</tbody>
